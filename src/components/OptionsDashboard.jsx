@@ -5,7 +5,7 @@
 // strike-count limiter to tune spacing). Treasury futures/yield indices chart
 // fine but have no listed option chain — TLT is the optionable 30-yr proxy.
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useTheme } from "../contexts/ThemeContext";
 import { getPriceHistory } from "../services/priceHistory";
 import { useExpirations, useOptionsChain } from "../hooks/useMarketData";
@@ -21,6 +21,19 @@ const px2 = (v) => (v > 0 ? Number(v).toFixed(2) : "—");
 const fmtDate = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" });
 const expLabel = (iso) => { const [y, m, d] = String(iso || "").split("-").map(Number); return y ? new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : iso; };
 const monthName = (iso) => { const [y, m] = String(iso || "").split("-").map(Number); return y ? new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "short" }) : iso; };
+const dte = (iso) => { const [y, m, d] = String(iso || "").split("-").map(Number); if (!y) return 0; return Math.max(0, Math.ceil((new Date(y, m - 1, d) - new Date()) / 86400000)); };
+
+// ── A compact stat tile (label / value / sub) for the Contract Cost panel ────
+function OStat({ T, label, value, sub, color }) {
+  const font = T.fontMono;
+  return (
+    <div>
+      <div style={{ color: T.textDim, fontSize: 10, fontFamily: font, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 4 }}>{label}</div>
+      <div style={{ color: color || T.text, fontSize: 18, fontWeight: 700, fontFamily: T.fontDisplay, lineHeight: 1.1 }}>{value}</div>
+      {sub ? <div style={{ color: T.textMuted || T.textDim, fontSize: 10, fontFamily: font, marginTop: 2 }}>{sub}</div> : null}
+    </div>
+  );
+}
 
 // ── Price trend chart (Day / Week / Month) ───────────────────────────────────
 // Geometry matched to DataTrendChart (the Minute Compare chart below) so the two
@@ -96,6 +109,9 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
   const [year, setYear] = useState(null);
   const [exp, setExp] = useState(null);
   const [count, setCount] = useState(20);
+  const [selected, setSelected] = useState(null); // { strike, side: 'call'|'put', bid, ask } picked from the chain
+  const [builderStrat, setBuilderStrat] = useState(null); // quick-select strategy pushed into the Strategy Builder
+  const builderRef = useRef(null);
   // Futures ("ZB=F") and index ("^TYX") symbols have no equity option chain —
   // don't call the chain endpoints (avoids 400 "Invalid ticker symbol" noise).
   const optionable = !/[=^]/.test(symbol);
@@ -105,6 +121,7 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
   const years = Object.keys(byYear).sort();
   useEffect(() => { setYear(years[0] || null); }, [symbol, expirations]); // eslint-disable-line
   useEffect(() => { setExp(year && byYear[year] ? byYear[year][0] : null); }, [year]); // eslint-disable-line
+  useEffect(() => { setSelected(null); }, [symbol, exp]); // clear the pick when symbol/expiration changes
   const { chain, loading, error } = useOptionsChain(optionable ? symbol : null, exp);
 
   const under = chain?.underlyingPrice || 0;
@@ -130,6 +147,25 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
     return all;
   }, [allRows, count, under]);
 
+  // Best premium-income strikes in this expiration, ranked by annualized yield.
+  // Calls: OTM (strike ≥ price), yield vs share price. Puts: OTM (strike ≤ price),
+  // yield vs the cash-secured strike. Within one expiry, annualizing is linear in
+  // yield, so this surfaces the richest liquid OTM strikes per side.
+  const bestReturns = useMemo(() => {
+    const days = dte(exp);
+    const ann = (ret) => (days > 0 ? (ret / days) * 365 : 0);
+    const mk = (r, side) => {
+      const o = side === "call" ? r.call : r.put;
+      if (!o || !(o.bid > 0)) return null;
+      const basis = side === "call" ? under : r.strike;
+      const ret = basis > 0 ? o.bid / basis : 0;
+      return { strike: r.strike, side, bid: o.bid, ask: o.ask, oi: o.openInterest || 0, retPct: ret * 100, annPct: ann(ret) * 100 };
+    };
+    const calls = allRows.filter((r) => r.strike >= under).map((r) => mk(r, "call")).filter(Boolean).sort((a, b) => b.annPct - a.annPct).slice(0, 3);
+    const puts = allRows.filter((r) => r.strike <= under).map((r) => mk(r, "put")).filter(Boolean).sort((a, b) => b.annPct - a.annPct).slice(0, 3);
+    return { days, calls, puts };
+  }, [allRows, under, exp]);
+
   const font = T.fontMono;
   const card = { background: T.surface, border: `1px solid ${T.border}`, borderRadius: T.r || 10, padding: "16px 18px", marginBottom: 16 };
   const chip = (a) => ({ padding: "4px 10px", borderRadius: 6, cursor: "pointer", fontFamily: font, fontSize: 11, fontWeight: 700, border: `1px solid ${a ? T.accent : T.border}`, background: a ? T.accent : "transparent", color: a ? "#0A0A0A" : T.textDim });
@@ -138,6 +174,96 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
   const noChain = !optionable || (!loading && (error || (years.length === 0 && (expirations || []).length === 0)));
 
   return (<>
+    {/* Contract Cost — current price + the option you picked in the chain below */}
+    {!noChain && (
+      <div style={card} role="region" aria-label="Contract cost">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
+          <h3 style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 16, margin: 0, fontWeight: 600 }}>Contract Cost</h3>
+          <span style={{ color: T.accent, background: `${T.accent}1f`, fontSize: 11, fontFamily: font, fontWeight: 700, padding: "2px 8px", borderRadius: 5 }}>
+            {symbol}{selected ? ` · ${selected.side === "put" ? "PUT" : "CALL"} $${selected.strike}` : ""}
+          </span>
+          {!selected && <span style={{ color: T.textDim, fontSize: 11, fontFamily: font }}>— pick a Call or Put in the chain below</span>}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(118px, 1fr))", gap: 14 }}>
+          <OStat T={T} label="Current Price" value={under > 0 ? `$${px2(under)}` : "—"} />
+          <OStat T={T} label="Strike" value={selected ? `$${Number(selected.strike).toFixed(2)}` : "—"} color={T.accent} />
+          <OStat T={T} label="Expiration" value={exp ? expLabel(exp) : "—"} sub={exp ? `${dte(exp)}d to expiry` : ""} />
+          <OStat T={T} label="Side" value={selected ? (selected.side === "put" ? "Put" : "Call") : "—"} color={selected ? (selected.side === "put" ? T.danger : T.success) : T.text} />
+          <OStat T={T} label="Bid / Share" value={selected && selected.bid > 0 ? `$${px2(selected.bid)}` : "—"} color={T.success} />
+          <OStat T={T} label="Ask / Share" value={selected && selected.ask > 0 ? `$${px2(selected.ask)}` : "—"} color={T.textDim} />
+          <OStat T={T} label="Per Contract" value={selected && selected.bid > 0 ? money(selected.bid * 100) : "—"} color={T.accent} sub={selected && selected.ask > 0 ? `ask ${money(selected.ask * 100)}` : "× 100 shares"} />
+        </div>
+      </div>
+    )}
+    {/* Best Returns — top premium-income strikes per side + multi-leg shortcuts */}
+    {!noChain && (
+      <div style={card} role="region" aria-label="Best returns">
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+          <h3 style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 16, margin: 0, fontWeight: 600 }}>Best Returns</h3>
+          <span style={{ color: T.textDim, fontSize: 12, fontFamily: font }}>{symbol}{exp ? ` · ${expLabel(exp)} · ${bestReturns.days}d` : ""} · ranked by annualized premium</span>
+        </div>
+
+        {/* Calls row */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+          <span style={{ color: T.success, fontSize: 11, fontFamily: font, fontWeight: 700, minWidth: 46 }}>CALLS</span>
+          {bestReturns.calls.length
+            ? bestReturns.calls.map((p) => {
+                const sel = selected?.side === "call" && selected.strike === p.strike;
+                return (
+                  <button key={`c-${p.strike}`} onClick={() => setSelected({ strike: p.strike, side: "call", bid: p.bid, ask: p.ask })}
+                    style={{ textAlign: "left", padding: "7px 11px", borderRadius: 8, cursor: "pointer", background: sel ? T.success : T.card, color: sel ? "#0A0A0A" : T.text, border: `1px solid ${sel ? T.success : T.border}`, fontFamily: font }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>${p.strike} C</div>
+                    <div style={{ fontSize: 11, color: sel ? "#0A0A0A" : T.textDim, marginTop: 2 }}>${px2(p.bid)}/sh · {money(p.bid * 100)} · {p.annPct.toFixed(0)}% ann</div>
+                  </button>
+                );
+              })
+            : <span style={{ color: T.textDim, fontSize: 12, fontFamily: font }}>No qualifying OTM calls</span>}
+        </div>
+
+        {/* Puts row */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ color: T.danger, fontSize: 11, fontFamily: font, fontWeight: 700, minWidth: 46 }}>PUTS</span>
+          {bestReturns.puts.length
+            ? bestReturns.puts.map((p) => {
+                const sel = selected?.side === "put" && selected.strike === p.strike;
+                return (
+                  <button key={`p-${p.strike}`} onClick={() => setSelected({ strike: p.strike, side: "put", bid: p.bid, ask: p.ask })}
+                    style={{ textAlign: "left", padding: "7px 11px", borderRadius: 8, cursor: "pointer", background: sel ? T.danger : T.card, color: sel ? "#0A0A0A" : T.text, border: `1px solid ${sel ? T.danger : T.border}`, fontFamily: font }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>${p.strike} P</div>
+                    <div style={{ fontSize: 11, color: sel ? "#0A0A0A" : T.textDim, marginTop: 2 }}>${px2(p.bid)}/sh · {money(p.bid * 100)} · {p.annPct.toFixed(0)}% ann</div>
+                  </button>
+                );
+              })
+            : <span style={{ color: T.textDim, fontSize: 12, fontFamily: font }}>No qualifying OTM puts</span>}
+        </div>
+
+        {/* 1 vs many contracts guidance */}
+        {(bestReturns.calls.length + bestReturns.puts.length) > 0 && (() => {
+          const liq = [...bestReturns.calls, ...bestReturns.puts];
+          const thin = liq.some((p) => p.oi < 100 || (p.ask > 0 && p.bid > 0 && (p.ask - p.bid) / ((p.ask + p.bid) / 2) > 0.15));
+          return (
+            <div style={{ marginTop: 12, padding: "8px 12px", background: `${T.accent}14`, border: `1px solid ${T.accent}33`, borderRadius: 8, color: T.textDim, fontSize: 11, fontFamily: font, lineHeight: 1.5 }}>
+              {thin
+                ? "⚠ Start with 1 contract. These strikes are thin (low open interest / wide bid-ask) — a larger order fills below the bid and drags your real return. The % yield doesn't improve with size."
+                : "1 vs. many: the return rate is identical at any size — more contracts multiply your profit and your capital-at-risk equally, not the percentage. Size to your risk tolerance; liquidity here is fine for multiple contracts if you want more absolute income."}
+            </div>
+          );
+        })()}
+
+        {/* Multi-leg strategy shortcuts → Strategy Builder */}
+        <div style={{ marginTop: 14, paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
+          <div style={{ color: T.textDim, fontSize: 10, fontFamily: font, letterSpacing: 0.5, textTransform: "uppercase", marginBottom: 8 }}>Evaluate a multi-leg strategy</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {[["Iron condor", "Iron Condor"], ["Strangle", "Strangle"], ["Butterfly", "Butterfly"]].map(([key, label]) => (
+              <button key={key} onClick={() => { setBuilderStrat(key); setTimeout(() => builderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }}
+                style={{ padding: "8px 14px", borderRadius: 8, cursor: "pointer", fontFamily: font, fontSize: 12, fontWeight: 700, border: `1px solid ${builderStrat === key ? T.accent : T.border}`, background: builderStrat === key ? T.accent : "transparent", color: builderStrat === key ? "#0A0A0A" : T.text }}>
+                {label} →
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    )}
     <div style={card} role="region" aria-label="Strikes and expirations">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         <button onClick={() => setCollapsed((c) => !c)} style={{ display: "flex", alignItems: "baseline", gap: 10, background: "none", border: "none", cursor: "pointer", padding: 0, textAlign: "left" }}>
@@ -187,13 +313,17 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
                 <tbody>
                   {rows.map((r) => {
                     const atm = under > 0 && Math.abs(r.strike - under) < (rows[1] ? Math.abs(rows[1].strike - rows[0].strike) : 1) / 2;
+                    const selCall = selected?.side === "call" && selected.strike === r.strike;
+                    const selPut = selected?.side === "put" && selected.strike === r.strike;
+                    const pickCall = () => r.call && setSelected({ strike: r.strike, side: "call", bid: r.call.bid, ask: r.call.ask });
+                    const pickPut = () => r.put && setSelected({ strike: r.strike, side: "put", bid: r.put.bid, ask: r.put.ask });
                     return (
                       <tr key={r.strike} style={{ background: atm ? T.accentDim : "transparent", borderBottom: `1px solid ${T.border}22` }}>
-                        <td style={{ ...cell, color: T.success }}>{px2(r.call?.bid)}</td>
-                        <td style={{ ...cell, color: T.textDim }}>{px2(r.call?.ask)}</td>
+                        <td onClick={pickCall} title={r.call ? "Select this call" : undefined} style={{ ...cell, color: T.success, cursor: r.call ? "pointer" : "default", background: selCall ? `${T.success}33` : undefined }}>{px2(r.call?.bid)}</td>
+                        <td onClick={pickCall} style={{ ...cell, color: T.textDim, cursor: r.call ? "pointer" : "default", background: selCall ? `${T.success}33` : undefined }}>{px2(r.call?.ask)}</td>
                         <td style={{ ...cell, textAlign: "center", fontWeight: 700, color: atm ? T.accent : T.text, borderLeft: `1px solid ${T.border}`, borderRight: `1px solid ${T.border}` }}>{r.strike}</td>
-                        <td style={{ ...cell, color: T.danger }}>{px2(r.put?.bid)}</td>
-                        <td style={{ ...cell, color: T.textDim }}>{px2(r.put?.ask)}</td>
+                        <td onClick={pickPut} title={r.put ? "Select this put" : undefined} style={{ ...cell, color: T.danger, cursor: r.put ? "pointer" : "default", background: selPut ? `${T.danger}33` : undefined }}>{px2(r.put?.bid)}</td>
+                        <td onClick={pickPut} style={{ ...cell, color: T.textDim, cursor: r.put ? "pointer" : "default", background: selPut ? `${T.danger}33` : undefined }}>{px2(r.put?.ask)}</td>
                       </tr>
                     );
                   })}
@@ -204,7 +334,9 @@ function StrikesBrowser({ symbol, T, onUseTLT }) {
         </>)}
       </>)}
     </div>
-    {!noChain && !loading && <StrategyBuilder rows={allRows} under={under} mult={100} T={T} />}
+    <div ref={builderRef}>
+      {!noChain && !loading && <StrategyBuilder rows={allRows} under={under} mult={100} T={T} presetStrat={builderStrat} />}
+    </div>
   </>);
 }
 

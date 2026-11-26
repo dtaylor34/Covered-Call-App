@@ -17,12 +17,13 @@ import { useStockQuote, useCoveredCalls } from "../hooks/useMarketData";
 import { useAuth } from "../contexts/AuthContext";
 import { AnalyticsEvents } from "../services/analytics";
 import { useTheme } from "../contexts/ThemeContext";
+import SymbolSearch from "./SymbolSearch";
 import {
   getFirestore, collection, addDoc, deleteDoc,
   doc, onSnapshot, query, orderBy, serverTimestamp,
 } from "firebase/firestore";
 
-const POPULAR = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "SPY"];
+const POPULAR = ["ANT", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "SPY"];
 
 function DelayInfoIcon() {
   const { T } = useTheme();
@@ -292,6 +293,13 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
     AnalyticsEvents.symbolSearched(sym);
   };
 
+  // Combobox selection (type / Enter / refresh icon / pick from the dropdown).
+  const handleSymbolSelect = (sym) => {
+    const s = String(sym || "").toUpperCase().trim();
+    if (!s) return;
+    handleQuickPick(s);
+  };
+
   return (
     <div>
       {/* ── Search Bar ── */}
@@ -301,77 +309,7 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
         padding: "24px", marginBottom: 20,
         transition: "box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
       }}>
-        <form role="search" aria-label="Search stock symbols" onSubmit={handleSearch} style={{ display: "flex", gap: 12, alignItems: "center" }}>
-          <input
-            type="text"
-            aria-label="Stock ticker symbol"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value.toUpperCase())}
-            placeholder="Enter ticker symbol (e.g. AAPL)"
-            maxLength={5}
-            style={{
-              flex: 1, padding: "12px 16px", borderRadius: T.rS,
-              background: T.surface, border: "none",
-              boxShadow: `inset 0 0 0 1px ${T.border}`,
-              color: T.text, fontSize: 16, fontFamily: T.fontBody,
-              outline: "none",
-              transition: "box-shadow 0.2s ease",
-            }}
-          />
-          <button type="submit" aria-label="Analyze covered calls" disabled={quoteLoading || scoresLoading} style={{
-            padding: "12px 28px", borderRadius: 100, border: "none",
-            background: T.accent, color: T.bg, fontSize: 14, fontWeight: 600,
-            fontFamily: T.fontBody, cursor: "pointer",
-            boxShadow: T.elevation2,
-            transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
-            opacity: (quoteLoading || scoresLoading) ? 0.6 : 1,
-          }}>
-            {scoresLoading ? "Analyzing..." : "Analyze"}
-          </button>
-        </form>
-
-        {/* Quick picks */}
-        <div style={{ display: "flex", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 11, color: T.textDim, lineHeight: "28px", marginRight: 4 }}>Popular:</span>
-          {POPULAR.map((sym) => (
-            <button key={sym} aria-label={`Analyze ${sym}`} onClick={() => handleQuickPick(sym)} style={{
-              padding: "4px 12px", borderRadius: 6, border: `1px solid ${T.border}`,
-              background: activeSymbol === sym ? T.accentDim : "transparent",
-              color: activeSymbol === sym ? T.accent : T.textDim,
-              fontSize: 11, fontFamily: T.fontMono, cursor: "pointer",
-              fontWeight: activeSymbol === sym ? 700 : 400,
-            }}>
-              {sym}
-            </button>
-          ))}
-        </div>
-
-        {/* Recent searches */}
-        {recentSymbols.length > 0 && (
-          <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <span style={{ fontSize: 11, color: T.textDim, lineHeight: "28px", marginRight: 4 }}>Recent:</span>
-            {recentSymbols.map((sym) => (
-              <button key={sym} aria-label={`Re-analyze ${sym}`} onClick={() => handleQuickPick(sym)} style={{
-                padding: "4px 12px", borderRadius: 6,
-                border: `1px solid ${activeSymbol === sym ? "rgba(129,140,248,0.3)" : T.border}`,
-                background: activeSymbol === sym ? T.proDim : "transparent",
-                color: activeSymbol === sym ? T.pro : T.textDim,
-                fontSize: 11, fontFamily: T.fontMono, cursor: "pointer",
-                fontWeight: activeSymbol === sym ? 700 : 400,
-              }}>
-                {sym}
-              </button>
-            ))}
-            {searchHistory.length > recentSymbols.length && (
-              <a href="/history" aria-label="View full search history" style={{
-                fontSize: 11, color: T.pro, textDecoration: "none",
-                fontFamily: T.fontMono, marginLeft: 4,
-              }}>
-                +{searchHistory.length - recentSymbols.length} more →
-              </a>
-            )}
-          </div>
-        )}
+        <SymbolSearch symbol={activeSymbol} onSelect={handleSymbolSelect} popular={POPULAR} placeholder="Type a symbol or browse…" />
       </div>
 
       {/* ── Error Display ── */}
@@ -612,7 +550,7 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
                 <thead>
                   <tr style={{ borderBottom: `1px solid ${T.border}` }}>
                     <th scope="col" style={{ padding: "10px 8px 10px 12px", width: 32 }} />
-                    {["Score", "Strike", "Exp", "DTE", "Premium", "Yield", "Annual", "Prob OTM", "Δ Delta", "IV"].map((h) => (
+                    {["Score", "Strike", "Exp", "DTE", "Prem/sh", "Total", "Yield", "Annual", "Prob OTM", "Δ Delta", "IV"].map((h) => (
                       <th key={h} scope="col" style={{
                         padding: "10px 12px", textAlign: "right", fontSize: 10, fontWeight: 600,
                         color: T.textDim, fontFamily: T.fontMono, letterSpacing: 0.5,
@@ -866,6 +804,7 @@ function RecommendationRow({ rec, rank, isExpanded, isSelected, onToggle, underl
         <Cell mono>{rec.expiration?.slice(5)}</Cell>
         <Cell mono>{rec.daysToExpiration}d</Cell>
         <Cell mono>${rec.premium.toFixed(2)}</Cell>
+        <Cell mono accent><strong>${(rec.premium * 100).toLocaleString("en", { maximumFractionDigits: 0 })}</strong></Cell>
         <Cell mono accent>{(rec.premiumYield * 100).toFixed(2)}%</Cell>
         <Cell mono accent>{(rec.annualizedReturn * 100).toFixed(1)}%</Cell>
         <Cell mono>{(rec.probabilityOTM * 100).toFixed(0)}%</Cell>
@@ -875,7 +814,7 @@ function RecommendationRow({ rec, rank, isExpanded, isSelected, onToggle, underl
 
       {isExpanded && (
         <tr style={{ background: T.surface }}>
-          <td colSpan={10} style={{ padding: "16px 20px" }}>
+          <td colSpan={12} style={{ padding: "16px 20px" }}>
             <ExpandedDetails rec={rec} underlyingPrice={underlyingPrice} />
           </td>
         </tr>
@@ -910,6 +849,7 @@ function ExpandedDetails({ rec, underlyingPrice }) {
           PROFIT & LOSS
         </div>
         <DetailRow label="Premium Income" value={`$${rec.premium.toFixed(2)} / share`} />
+        <DetailRow label="Total Premium (100 sh)" value={`$${(rec.premium * 100).toLocaleString("en", { maximumFractionDigits: 0 })}`} />
         <DetailRow label="Breakeven" value={`$${rec.breakeven.toFixed(2)}`} />
         <DetailRow label="Max Profit" value={`$${rec.maxProfit.toFixed(2)} (${(rec.maxProfitPercent * 100).toFixed(2)}%)`} />
         <DetailRow label="Downside Buffer" value={`${(rec.downProtection * 100).toFixed(2)}%`} />

@@ -31,11 +31,13 @@ const pay = (legs, x) => legs.reduce((s, l) => s + l.q * (l.t === "C" ? Math.max
 
 const VBW = 840, VBH = 240, PL = 64, PR = 828, PT = 14, PB = 206;
 
-export default function StrategyBuilder({ rows, under, mult = 100, T }) {
+export default function StrategyBuilder({ rows, under, mult = 100, T, presetStrat }) {
   const [strat, setStrat] = useState("Strangle");
   const [ks, setKs] = useState([]);
   const [qty, setQty] = useState(1);
   const [hoverX, setHoverX] = useState(null);
+  // Allow the Best Returns shortcuts above to drive the selected strategy.
+  useEffect(() => { if (presetStrat && STRATS[presetStrat]) setStrat(presetStrat); }, [presetStrat]);
   const strikes = useMemo(() => rows.map((r) => r.strike), [rows]);
   const byStrike = useMemo(() => Object.fromEntries(rows.map((r) => [r.strike, r])), [rows]);
   const st = STRATS[strat];

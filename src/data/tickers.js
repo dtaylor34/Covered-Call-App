@@ -5,4 +5,7 @@
 // "Mock Stock / Mock ETF" rows, now removed.)
 import { COVERED_CALL_UNIVERSE } from "./coveredCallUniverse";
 
-export const PRELOADED_TICKERS = COVERED_CALL_UNIVERSE.map(({ symbol, name, type }) => ({ symbol, name, type }));
+export const PRELOADED_TICKERS = [
+  { symbol: "ANT", name: "Anthropic", type: "Stock" },
+  ...COVERED_CALL_UNIVERSE.map(({ symbol, name, type }) => ({ symbol, name, type })),
+];

@@ -31,6 +31,9 @@ import SavedQuotesCard from "./SavedQuotesCard";
 // ── Stock Data ────────────────────────────────────────────────────────────────
 const STOCK_DATA = {
   META: { name: "Meta Platforms", price: 653.18, beta: 1.29, iv: 0.32, dividend: 2.10, earningsDate: "2026-04-28", high52: 796.25, low52: 479.80, url: "https://finance.yahoo.com/quote/META" },
+  // Anthropic (ANT) — Nasdaq IPO 2026-11-19 ($83 offer, opened $111.50). These are
+  // fallback-only figures; live quotes override when the market-data feed is up.
+  ANT: { name: "Anthropic", price: 88.91, beta: 1.50, iv: 0.70, dividend: 0, earningsDate: null, high52: 111.50, low52: 83.00, url: "https://finance.yahoo.com/quote/ANT" },
   AAPL: { name: "Apple Inc.", price: 232.80, beta: 1.24, iv: 0.25, dividend: 1.00, earningsDate: "2026-04-30", high52: 260.10, low52: 164.08, url: "https://finance.yahoo.com/quote/AAPL" },
   GOOGL: { name: "Alphabet Inc.", price: 311.24, beta: 1.06, iv: 0.28, dividend: 0.80, earningsDate: "2026-04-29", high52: 380.49, low52: 148.71, url: "https://finance.yahoo.com/quote/GOOGL" },
   MSFT: { name: "Microsoft Corp.", price: 412.50, beta: 0.89, iv: 0.24, dividend: 3.32, earningsDate: "2026-04-22", high52: 470.25, low52: 376.00, url: "https://finance.yahoo.com/quote/MSFT" },
@@ -125,7 +128,7 @@ function ExitEarlyField({ palette, font, displayFont, premiumPerShare, contracts
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
-export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSymbolChange }) {
+export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSymbolChange, afterPositionSetup }) {
   const { T, themeName } = useTheme();
 
   // Map ThemeContext tokens → prototype variable names (keeps JSX identical)
@@ -209,20 +212,30 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
   const [searchResults, setSearchResults] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isStockDropdownOpen, setIsStockDropdownOpen] = useState(false);
-  const [symbolCategory, setSymbolCategory] = useState("All");
-  const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
   const stockInputRef = useRef(null);
   const [isCustomContracts, setIsCustomContracts] = useState(false);
+  const [recentSymbols, setRecentSymbols] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("rt_recentSymbols") || "[]"); } catch { return []; }
+  });
 
   useEffect(() => {
     setStockInput(symbol);
+  }, [symbol]);
+
+  // Track the last 5 symbols the user viewed → shown at the top of the symbol picker.
+  useEffect(() => {
+    if (!symbol) return;
+    setRecentSymbols(prev => {
+      const next = [symbol, ...prev.filter(s => s !== symbol)].slice(0, 5);
+      try { localStorage.setItem("rt_recentSymbols", JSON.stringify(next)); } catch {}
+      return next;
+    });
   }, [symbol]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (stockInputRef.current && !stockInputRef.current.contains(e.target)) {
         setIsStockDropdownOpen(false);
-        setIsCategoryDropdownOpen(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -237,12 +250,11 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
     }
     // Filter local tickers instantly instead of hitting Yahoo API which has rate limits
     const matches = PRELOADED_TICKERS.filter(t => {
-      if (symbolCategory !== "All" && t.type !== symbolCategory) return false;
       return t.symbol.startsWith(query) || t.name.toUpperCase().includes(query);
     }).slice(0, 5).map(t => ({ symbol: t.symbol, shortname: t.name, type: t.type }));
-    
+
     setSearchResults(matches);
-  }, [stockInput, isStockDropdownOpen, symbol, symbolCategory]);
+  }, [stockInput, isStockDropdownOpen, symbol]);
 
   // ── Derived Data ──────────────────────────────────────────────────────────
   const visiblePresets = useMemo(() => {
@@ -738,37 +750,26 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
                   <label style={{ color: palette.textDim, fontSize: 11, fontFamily: font, letterSpacing: "1px", textTransform: "uppercase", display: "block", marginBottom: 8 }}>Select Symbol</label>
                   <div style={{ position: "relative", width: "100%" }} ref={stockInputRef}>
                     <div style={{ display: "flex", alignItems: "center", background: palette.inputBg, border: `1px solid ${isStockDropdownOpen ? palette.accent : palette.borderLight}`, borderRadius: 8, padding: "4px 12px" }}>
-                      
-                      {/* Chip Dropdown */}
-                      <div style={{ position: "relative", marginRight: 8 }}>
-                        <button onClick={() => setIsCategoryDropdownOpen(!isCategoryDropdownOpen)} style={{ background: palette.borderLight, border: "none", borderRadius: 16, padding: "4px 10px", color: palette.text, fontSize: 11, cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontFamily: font, fontWeight: 600 }}>
-                          {symbolCategory} <span style={{ fontSize: 8 }}>▼</span>
-                        </button>
-                        {isCategoryDropdownOpen && (
-                          <div style={{ position: "absolute", top: "100%", left: 0, marginTop: 4, background: palette.card, border: `1px solid ${palette.borderLight}`, borderRadius: 8, padding: 4, zIndex: 110, display: "flex", flexDirection: "column", minWidth: 80, boxShadow: `0 4px 12px rgba(0,0,0,0.3)` }}>
-                            {["All", "Index", "Stock", "ETF"].map(cat => (
-                              <div key={cat} onClick={() => { setSymbolCategory(cat); setIsCategoryDropdownOpen(false); }} style={{ padding: "6px 12px", fontSize: 12, color: symbolCategory === cat ? palette.accent : palette.text, cursor: "pointer", borderRadius: 4, fontFamily: font, fontWeight: 600 }} onMouseEnter={e => e.currentTarget.style.background = palette.inputBg} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-                                {cat}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
                       <span style={{ color: palette.accent, fontWeight: 700, fontSize: 14 }}>$</span>
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         value={stockInput}
                         onChange={(e) => {
                           setStockInput(e.target.value.toUpperCase());
                           setIsStockDropdownOpen(true);
                         }}
                         onFocus={() => setIsStockDropdownOpen(true)}
-                        placeholder="Search symbol..."
-                        style={{ background: "transparent", border: "none", color: palette.text, padding: "12px 10px", width: "100%", outline: "none", fontFamily: font, fontSize: 14, fontWeight: 600 }}
+                        onKeyDown={(e) => { if (e.key === "Enter") { const q = stockInput.trim().toUpperCase(); if (q) selectSymbol(q, null); setIsStockDropdownOpen(false); } }}
+                        placeholder="Type a symbol or browse…"
+                        style={{ background: "transparent", border: "none", color: palette.text, padding: "2px 10px", width: "100%", outline: "none", fontFamily: font, fontSize: 14, fontWeight: 600 }}
                       />
-                      {isSearching && <span style={{ color: palette.textMuted, fontSize: 12 }}>...</span>}
-                      <button onClick={() => setIsStockDropdownOpen(!isStockDropdownOpen)} style={{ background: "transparent", border: "none", color: palette.textDim, cursor: "pointer", padding: 0 }}>▼</button>
+                      {isSearching && <span style={{ color: palette.textMuted, fontSize: 12, marginRight: 4 }}>...</span>}
+                      {/* Analyze / refresh — loads the symbol currently in the field */}
+                      <button onClick={() => { const q = stockInput.trim().toUpperCase(); selectSymbol(q || symbol, null); setIsStockDropdownOpen(false); }}
+                        title="Analyze symbol" aria-label="Analyze symbol"
+                        style={{ flexShrink: 0, marginLeft: 8, background: palette.accentDim, border: `1px solid ${palette.accent}44`, color: palette.accent, cursor: "pointer", padding: 0, width: 32, height: 32, borderRadius: 8, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+                        <svg xmlns="http://www.w3.org/2000/svg" height="20" width="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 6v3l4-4-4-4v3c-4.42 0-8 3.58-8 8 0 1.57.46 3.03 1.24 4.26L6.7 14.8c-.45-.83-.7-1.79-.7-2.8 0-3.31 2.69-6 6-6zm6.76 1.74L17.3 9.2c.44.84.7 1.79.7 2.8 0 3.31-2.69 6-6 6v-3l-4 4 4 4v-3c4.42 0 8-3.58 8-8 0-1.57-.46-3.03-1.24-4.26z"/></svg>
+                      </button>
                     </div>
                     
                     {isStockDropdownOpen && (
@@ -795,6 +796,18 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
                           </div>
                         ) : (
                           <div>
+                            {recentSymbols.length > 0 && (
+                              <>
+                                <div style={{ padding: "8px 12px", fontSize: 10, color: palette.textMuted, textTransform: "uppercase", letterSpacing: "1px", fontFamily: font }}>Recent</div>
+                                {recentSymbols.map(sym => (
+                                  <div key={`recent-${sym}`} onClick={() => { if (allStocks[sym]) { changeSymbol(sym); setStrikePrice(null); setIsStockDropdownOpen(false); } else { selectSymbol(sym); } }} style={{ padding: "10px 12px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", background: sym === symbol ? palette.accentDim : "transparent" }} onMouseEnter={(e) => { if(sym !== symbol) e.currentTarget.style.background = palette.inputBg }} onMouseLeave={(e) => { if(sym !== symbol) e.currentTarget.style.background = "transparent" }}>
+                                    <span style={{ color: sym === symbol ? palette.accent : palette.text, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}><span style={{ fontSize: 11, opacity: 0.6 }}>🕐</span>{sym}</span>
+                                    {allStocks[sym] && <span style={{ color: palette.textDim, fontSize: 12 }}>${allStocks[sym].price.toFixed(2)}</span>}
+                                  </div>
+                                ))}
+                                <div style={{ height: 1, background: palette.borderLight, margin: "4px 0" }} />
+                              </>
+                            )}
                             <div style={{ padding: "8px 12px", fontSize: 10, color: palette.textMuted, textTransform: "uppercase", letterSpacing: "1px", fontFamily: font }}>Your Watchlist</div>
                             {Object.keys(allStocks).map(sym => (
                               <div key={sym} onClick={() => { changeSymbol(sym); setStrikePrice(null); setIsStockDropdownOpen(false); }} style={{ padding: "10px 12px", cursor: "pointer", display: "flex", justifyContent: "space-between", background: sym === symbol ? palette.accentDim : "transparent" }} onMouseEnter={(e) => { if(sym !== symbol) e.currentTarget.style.background = palette.inputBg }} onMouseLeave={(e) => { if(sym !== symbol) e.currentTarget.style.background = "transparent" }}>
@@ -821,11 +834,10 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
                   )}
                 </div>
 
-                {/* Shares / Contracts */}
+                {/* Shares / Contracts — single row: quick chips + custom + shares readout */}
                 <div style={{ flex: 1, marginBottom: 0 }}>
-                  <label style={{ color: palette.textDim, fontSize: 11, fontFamily: font, letterSpacing: "1px", textTransform: "uppercase", display: "block", marginBottom: 8 }}>Select Contracts</label>
-                  {/* Quick multiplier chips — one-tap contract counts. */}
-                  <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
+                  <label style={{ color: palette.textDim, fontSize: 11, fontFamily: font, letterSpacing: "1px", textTransform: "uppercase", display: "block", marginBottom: 8 }}>Select Contracts <span style={{ color: palette.profit, textTransform: "none", letterSpacing: 0, fontWeight: 600 }}>(= {shares} shares)</span></label>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                     {[1, 2, 3, 5, 10].map((mult) => {
                       const active = !isCustomContracts && contracts === mult;
                       return (
@@ -840,52 +852,24 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
                         </button>
                       );
                     })}
-                  </div>
-                  <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                    <div style={{ position: "relative", flex: 1 }}>
-                      <select 
-                        value={isCustomContracts ? "custom" : shares} 
-                        onChange={(e) => {
-                          if (e.target.value === "custom") {
-                            setIsCustomContracts(true);
-                          } else {
-                            setIsCustomContracts(false);
-                            setShares(parseInt(e.target.value));
-                          }
-                        }}
-                        style={{
-                          appearance: "none",
-                          background: palette.inputBg, border: `1px solid ${palette.borderLight}`,
-                          color: palette.text, padding: "10px 32px 10px 14px", borderRadius: 8,
-                          fontFamily: font, fontSize: 13, fontWeight: 600, outline: "none",
-                          cursor: "pointer", width: "100%"
-                        }}
-                      >
-                        <option value={100}>1 Contract (100 shares)</option>
-                        <option value={200}>2 Contracts (200 shares)</option>
-                        <option value={300}>3 Contracts (300 shares)</option>
-                        <option value={500}>5 Contracts (500 shares)</option>
-                        <option value={1000}>10 Contracts (1k shares)</option>
-                        <option value="custom">Custom...</option>
-                      </select>
-                      <span style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", color: palette.textDim, pointerEvents: "none", fontSize: 10 }}>▼</span>
-                    </div>
-                    
+                    <button onClick={() => setIsCustomContracts(true)}
+                      style={{
+                        padding: "6px 14px", borderRadius: 8, cursor: "pointer", fontFamily: font, fontSize: 12, fontWeight: 700,
+                        border: `1px solid ${isCustomContracts ? palette.accent : palette.borderLight}`,
+                        background: isCustomContracts ? palette.accent : "transparent",
+                        color: isCustomContracts ? "#0A0A0A" : palette.textDim, transition: "all 0.15s",
+                      }}>
+                      Custom
+                    </button>
                     {isCustomContracts && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <input type="number" min={1} step={1} value={contracts}
-                          onChange={(e) => { const v = parseInt(e.target.value) || 1; setShares(Math.max(100, v * 100)); }}
-                          style={{
-                            background: palette.inputBg, border: `1px solid ${palette.accent}`,
-                            color: palette.accent, padding: "9px 12px", borderRadius: 8,
-                            fontFamily: font, fontSize: 13, fontWeight: 700, width: 80,
-                            textAlign: "center", outline: "none",
-                          }} />
-                        <span style={{ color: palette.textDim, fontFamily: font, fontSize: 12 }}>contracts</span>
-                      </div>
-                    )}
-                    {!isCustomContracts && (
-                      <span style={{ color: palette.profit, fontFamily: font, fontSize: 12, fontWeight: 600 }}>= {shares} shares</span>
+                      <input type="number" min={1} step={1} value={contracts}
+                        onChange={(e) => { const v = parseInt(e.target.value) || 1; setShares(Math.max(100, v * 100)); }}
+                        style={{
+                          background: palette.inputBg, border: `1px solid ${palette.accent}`,
+                          color: palette.accent, padding: "6px 10px", borderRadius: 8,
+                          fontFamily: font, fontSize: 13, fontWeight: 700, width: 64,
+                          textAlign: "center", outline: "none",
+                        }} />
                     )}
                   </div>
                 </div>
@@ -893,6 +877,9 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
             </>
           )}
         </Card>
+
+        {/* Slot rendered directly under Position Setup (e.g. the Year-to-date strip) */}
+        {afterPositionSetup}
 
         {/* ── Header Stats Row ─────────────────────────────────────────── */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
@@ -1001,30 +988,6 @@ export default function SelectionTab({ onNavigateToGlossary, sharedSymbol, onSym
               </div>
             </div>
 
-            {/* Best Return Hint */}
-            <div style={{ marginTop: 16, padding: 12, background: palette.profitDim, borderRadius: 8, border: `1px solid ${palette.profit}33` }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div style={{ color: palette.profit, fontFamily: font, fontSize: 12, fontWeight: 600 }}>💡 Best Return Hint</div>
-                {bestStrike && bestDate && (
-                  <button onClick={() => {
-                    setStrikePrice(bestStrike.strike);
-                    setExpirationDate(bestDate.date);
-                    const optPrem = blackScholesCall(stock.price, bestStrike.strike, bestDate.days / 365, riskFreeRate, stock.iv);
-                    setBuybackLimit(Math.max(10, Math.round(optPrem * 100 * 0.3)));
-                  }} style={{
-                    background: palette.profit, color: palette.bg, border: "none",
-                    padding: "4px 12px", borderRadius: 5, cursor: "pointer",
-                    fontFamily: font, fontSize: 11, fontWeight: 700,
-                    letterSpacing: "0.3px", transition: "all 0.2s",
-                  }}>Apply</button>
-                )}
-              </div>
-              <div style={{ color: palette.text, fontFamily: font, fontSize: 12, marginTop: 6, lineHeight: 1.6 }}>
-                {bestStrike && bestDate ? (
-                  <>Sell {contracts}× <strong>${bestStrike.strike}</strong> calls expiring <strong>{bestDate.date}</strong> ({bestDate.days}d) for ~<strong>${(bestStrike.premium * 100 * contracts).toFixed(2)}</strong> total premium. Annualized return: <strong>{bestStrike.annRoi.toFixed(1)}%</strong>.</>
-                ) : "Calculating..."}
-              </div>
-            </div>
             </>)}
           </Card>
 

@@ -379,9 +379,6 @@ export default function Dashboard() {
         {/* Dashboard — with Position Finder / Saved Views sub-tabs */}
         <div role="tabpanel" aria-label="Dashboard" style={{ display: activeTab === "dashboard" ? "block" : "none" }}>
 
-          {/* Saved Quotes — staged covered calls (paper), shown up top */}
-          <SavedQuotesCard />
-
           {/* Sub-tab toggle */}
           <div style={{ display: "flex", gap: 4, background: T.surface, borderRadius: 10, padding: 4, marginBottom: 16, border: `1px solid ${T.border}` }}>
             {[{ id: "finder", label: "📊 Position Finder" }, { id: "saved", label: "📌 Saved Views" }].map(({ id, label }) => (
@@ -425,16 +422,20 @@ export default function Dashboard() {
             </>
           )}
 
-          {/* Saved Views */}
+          {/* Saved Views — includes staged Saved Quotes (paper covered calls) */}
           {dashSubTab === "saved" && (
-            <SavedViewsList onEditView={handleEditView} />
+            <>
+              <SavedViewsList onEditView={handleEditView} />
+              <div style={{ marginTop: 20 }}>
+                <SavedQuotesCard />
+              </div>
+            </>
           )}
         </div>
 
         {/* Selection (basic -- always unlocked) */}
         <div role="tabpanel" aria-label="Position selection and analysis" style={{ display: activeTab === "selection" ? "block" : "none" }}>
-          <YearToDateStrip />
-          <SelectionTab onNavigateToGlossary={() => setActiveTab("glossary")} sharedSymbol={sharedSymbol} onSymbolChange={setSharedSymbol} />
+          <SelectionTab onNavigateToGlossary={() => setActiveTab("glossary")} sharedSymbol={sharedSymbol} onSymbolChange={setSharedSymbol} afterPositionSetup={<YearToDateStrip />} />
         </div>
 
         {/* Working (tier-gated) */}

@@ -253,6 +253,7 @@ export default function OptionsWorkingTab() {
 
       {livePositions.length > 0 && (
         <div style={{ ...card, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12 }}>
+          <Tot T={T} label="Money in trade" sub={<>Trades <span style={{ color: T.text, fontWeight: 700 }}>{livePositions.length}</span></>} value={usd(totals.cost - totals.credit)} color={T.text} tip="Net cash committed to open the book right now — premium you PAID for longs minus premium you RECEIVED for shorts. This is what's actually tied up in the trade." />
           {totals.credit > 0 && <Tot T={T} label="Received (sold)" value={usd(totals.credit)} color={T.success} tip="Money IN — premium collected for options you SOLD (short). “Credit” in broker terms. Hidden when you hold no shorts." />}
           {hasCalls && <TotStack T={T} label="Call value" topLabel="Paid" topValue={usd(totals.callCost)}
             bottom={usd(totals.callValue)} bottomColor={totals.callValue >= totals.callCost ? T.success : T.danger}
@@ -725,10 +726,11 @@ function AddOptionForm({ T, onSave, onDone }) {
   );
 }
 
-function Tot({ T, label, value, color, tip }) {
+function Tot({ T, label, value, color, tip, sub }) {
   return (
     <div>
       <div style={{ color: T.textDim, fontSize: 10, fontFamily: T.fontChart, letterSpacing: 1, textTransform: "uppercase" }}>{label}{tip && <InfoDot T={T} text={tip} />}</div>
+      {sub && <div style={{ color: T.textDim, fontSize: 10, fontFamily: T.fontChart, marginTop: 2 }}>{sub}</div>}
       <div style={{ color: color || T.text, fontSize: 20, fontWeight: 700, fontFamily: T.fontChart, marginTop: 4 }}>{value}</div>
     </div>
   );
