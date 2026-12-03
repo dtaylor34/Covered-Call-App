@@ -10,10 +10,12 @@
 //         Injection points marked with ── API TAB INJECTION ──
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useRef, useMemo, lazy, Suspense } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import { useFeatureAccess, TIER_INFO, getRequiredTier } from "../hooks/useFeatureAccess";
 import { usePersistedState } from "../hooks/usePersistedState";
+import { usePositions } from "../hooks/usePositions";
+import { useOptionPositions } from "../hooks/useOptionPositions";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { AnalyticsEvents } from "../services/analytics";
 import { useTheme } from "../contexts/ThemeContext";
@@ -38,6 +40,8 @@ import HistoricalDataTab from "../components/HistoricalDataTab";
 import OptionsManager from "../components/OptionsManager";
 import CoveredCallsProjectionsTab from "../components/CoveredCallsProjectionsTab";
 import SavedQuotesCard from "../components/SavedQuotesCard";
+// Smart Money product — lazy-loaded so its Firestore views don't grow the main bundle.
+const SmartMoney = lazy(() => import("../features/smart-money/SmartMoney"));
 
 // ── Tab definitions ──
 const TABS = [
@@ -126,7 +130,20 @@ export default function Dashboard() {
   // The tab bar is shared (same ids); only the rendered content differs by mode.
   const [appMode, setAppMode] = usePersistedState("cc:appMode", "coveredCalls");
   const isOptions = appMode === "options";
+  const isSmartMoney = appMode === "smartMoney";
   const [sharedSymbol, setSharedSymbol] = usePersistedState("cc:symbol", "AAPL");
+
+  // Underlyings across both products, fed to Smart Money's "My positions" signals
+  // (positions use `.sym` as the underlying ticker).
+  const { positions: ccPositions } = usePositions();
+  const { positions: optPositions } = useOptionPositions();
+  const smartMoneyPositions = useMemo(() => {
+    const syms = new Set();
+    for (const p of [...(ccPositions || []), ...(optPositions || [])]) {
+      if (p?.sym) syms.add(String(p.sym).toUpperCase());
+    }
+    return [...syms].map((underlying) => ({ underlying }));
+  }, [ccPositions, optPositions]);
 
   // Dashboard sub-tabs: "finder" | "saved"
   const [dashSubTab, setDashSubTab] = useState("finder");
@@ -247,7 +264,7 @@ export default function Dashboard() {
             </div>
             {/* Site switch — toggle between the two products */}
             <div role="group" aria-label="Switch product" style={{ display: "flex", background: T.bg, border: `1px solid ${T.border}`, borderRadius: 8, padding: 3, gap: 2, marginLeft: isMobile ? 0 : 6 }}>
-              {[{ m: "coveredCalls", label: "Covered Calls" }, { m: "options", label: "Options" }].map(({ m, label }) => (
+              {[{ m: "coveredCalls", label: "Covered Calls" }, { m: "options", label: "Options" }, { m: "smartMoney", label: "Smart Money" }].map(({ m, label }) => (
                 <button key={m} onClick={() => { setAppMode(m); if (m !== "options" && ["strategies", "backtest"].includes(activeTab)) setActiveTab("dashboard"); }} aria-pressed={appMode === m} style={{
                   padding: "5px 11px", borderRadius: 6, border: "none", cursor: "pointer",
                   background: appMode === m ? T.accent : "transparent",
@@ -287,6 +304,7 @@ export default function Dashboard() {
       {/* ── Fixed Tab Bar — sits below header, slides up when header hides ── */}
       <nav role="tablist" aria-label="Dashboard navigation" style={{
         position: "fixed",
+        display: isSmartMoney ? "none" : "block", // Smart Money has its own sub-nav
         top: isHeaderVisible ? (isMobile ? 52 : 56) : 0,
         left: 0, right: 0,
         zIndex: 45,
@@ -339,8 +357,8 @@ export default function Dashboard() {
         </div>
       </nav>
 
-      {/* ── Spacer for fixed header + tab bar ── */}
-      <div aria-hidden="true" style={{ height: isMobile ? 92 : 100 }} />
+      {/* ── Spacer for fixed header + tab bar (tab bar hidden in Smart Money mode) ── */}
+      <div aria-hidden="true" style={{ height: isSmartMoney ? (isMobile ? 52 : 56) : (isMobile ? 92 : 100) }} />
 
       {/* ── Main Content ── */}
       <main style={{ maxWidth: 1100, margin: "0 auto", padding: isMobile ? "12px" : "16px 24px" }}>
@@ -371,11 +389,18 @@ export default function Dashboard() {
 
         {/* ── Tab Content (display toggle — all stay mounted) ── */}
 
+        {/* Smart Money product — institutional 13F/13D flow + unusual options activity */}
+        {isSmartMoney && (
+          <Suspense fallback={null}>
+            <SmartMoney userPositions={smartMoneyPositions} />
+          </Suspense>
+        )}
+
         {/* Options Manager product — blank analysis tabs + shared global tabs */}
         {isOptions && <OptionsManager activeTab={activeTab} activePosition={activePosition} />}
 
-        {/* Covered Calls Manager product (hidden while in Options mode) */}
-        {!isOptions && (<>
+        {/* Covered Calls Manager product (hidden while in Options / Smart Money mode) */}
+        {!isOptions && !isSmartMoney && (<>
         {/* Dashboard — with Position Finder / Saved Views sub-tabs */}
         <div role="tabpanel" aria-label="Dashboard" style={{ display: activeTab === "dashboard" ? "block" : "none" }}>
 

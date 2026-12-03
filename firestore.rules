@@ -119,5 +119,13 @@ service cloud.firestore {
                     && request.resource.data.uid == request.auth.uid;
       allow read: if request.auth != null && isTeamMember();
     }
+    // ── Smart Money (institutional flow) ──
+    // Global, read-only to signed-in users; all writes come from Cloud Functions
+    // via the Admin SDK (which bypasses rules). smartMoney/** is server-internal
+    // (config, seen-filing ledger, parsed 13F holdings) — no client access.
+    match /fundEvents/{id}        { allow read: if request.auth != null; allow write: if false; }
+    match /rotation/{period}      { allow read: if request.auth != null; allow write: if false; }
+    match /flow/{day}/tickers/{t} { allow read: if request.auth != null; allow write: if false; }
+    match /smartMoney/{doc=**}    { allow read, write: if false; }
   }
 }

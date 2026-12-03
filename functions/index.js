@@ -273,6 +273,14 @@ exports.schwabGetTransactions = schwab.schwabGetTransactions;
 exports.schwabGetQuotes      = schwab.schwabGetQuotes;
 exports.schwabGetOptionChain = schwab.schwabGetOptionChain;
 
+// ── Smart Money (institutional 13F/13D flow + unusual options activity) ───────
+// Scheduled jobs that write the read-only fundEvents / rotation / flow collections
+// the Smart Money tab reads. flowIntraday binds SCHWAB_ENC_KEY (see smartMoney/index.js).
+const smartMoney = require("./smartMoney/index.js");
+exports.edgarDaily     = smartMoney.edgarDaily;
+exports.edgarQuarterly = smartMoney.edgarQuarterly;
+exports.flowIntraday   = smartMoney.flowIntraday;
+
 // ── Historical data collector (covered-call IV / premium trends) ─────────────
 const history = require("./history");
 exports.collectDailyHistory = history.collectDailyHistory;
