@@ -1,13 +1,6 @@
 {
   "indexes": [
     {
-      "collectionGroup": "analyticsEvents",
-      "queryScope": "COLLECTION",
-      "fields": [
-        { "fieldPath": "timestamp", "order": "DESCENDING" }
-      ]
-    },
-    {
       "collectionGroup": "holdings",
       "queryScope": "COLLECTION",
       "fields": [
