@@ -4,7 +4,7 @@
 > This is the living status doc — update it as items close or new ones appear.
 > Source of truth is always the git log + the code; if this doc disagrees with the repo, trust the repo.
 
-_Last updated: 2026-11-09 · Live: **v2.6.9** · Branch: `api-integration` (pushed to origin; tags through v2.6.9)_
+_Last updated: 2026-12-04 · Live: **v2.6.9** · Branch: `api-integration` (pushed to origin; tags through v2.6.9) · also: `feature/smart-money` (Smart Money backend live, frontend localhost-only)_
 _Live app: https://covered-calls-prod.web.app · Brand: **RivetTrade** · Firebase project: `covered-calls-prod`_
 
 ---
@@ -17,6 +17,21 @@ _Live app: https://covered-calls-prod.web.app · Brand: **RivetTrade** · Fireba
 - **Realized P&L reconcile** (Trade History): pulls Schwab **transactions** (`schwabGetTransactions`, 1-yr, net of real fees), closed-positions-only, option vs. called-away-stock broken out, **per-account picker**, **persists + auto-refreshes**, Monthly P&L reflects it. Current realized for the covered-call account = **$4,761.91** (option premium).
 
 ---
+
+## 🧠 Smart Money (new product — branch `feature/smart-money`)
+Third top-level product (**Covered Calls · Options · Smart Money**) tracking institutional flow: SEC **13F** quarter-over-quarter fund moves, **13D/13G + Form 4** actor filings (with subject tickers), a fund × sector **rotation heatmap**, and daily **unusual options activity** from Schwab. Four sub-tabs: Fund moves · Rotation heatmap · Today's flow · My positions.
+
+- **Backend: LIVE on `covered-calls-prod`.** Firestore read rules + the `holdings` composite index deployed; three scheduled functions deployed: `edgarDaily` (weeknights 6:15pm PT, 1GiB/300s), `edgarQuarterly` (quarterly rotation rollup), `flowIntraday` (every 30 min in market hours; binds `SCHWAB_ENC_KEY` for the token). Collections: `fundEvents`, `rotation/{period}`, `flow/{day}/tickers/*`; `smartMoney/**` is server-internal (config, filing ledger, gzipped 13F holdings). `smartMoney/config` seeded: ownerUid + 5 funds + scan tickers.
+- **Frontend: branch + localhost ONLY** (not deployed to hosting). Lazy-loaded `src/features/smart-money/SmartMoney.{jsx,css}`; 3rd `appMode: "smartMoney"` + render branch in `src/views/Dashboard.jsx`.
+- **Data seeded** via one-time token-guarded admin functions (all since removed): **384 historical 13F move events** (last 4 quarters × 5 funds, top ~25/qtr, CUSIP→ticker via OpenFIGI) + **rotation heatmap** (6 quarters) + **actor-only 13D/G + Form 4** events with tickers. Today's flow fills on the next market session.
+- Funds watched: Berkshire, Pershing Square, Citadel, Tiger Global, Appaloosa (CIKs verified on EDGAR). Code: `functions/smartMoney/{index,edgar,schwabFlow,sectors,holdingsStore}.js`.
+
+Smart Money open items:
+- **Deploy frontend to hosting + merge `feature/smart-money`** when ready (currently localhost-only by choice).
+- **OpenFIGI key** (optional, free at openfigi.com): speeds/completes CUSIP→ticker. Read from `process.env.OPENFIGI_KEY` (unset → slower, rate-limited).
+- **13D/G + Form 4 subject parser**: `resolveFiling` (edgar.js) keeps actor-only filings + resolves subject ticker. ✓ done.
+- **Citadel 13F > 1 MiB/doc**: fixed via gzip in `holdingsStore.js` (backward-compatible reads). ✓ done.
+- Backfill is historical-only; ongoing moves land via the scheduled jobs. 13F data lags ≤45 days (labels are retrospective).
 
 ## ⏳ Immediate next action (awaiting user)
 - **Options live marks — is it Schwab or Yahoo?** Just shipped v2.6.9 (⟲ Update prices button, source+timestamp badge, strike window 50→250). **User to click "Update prices" on Options → Working and report the badge:**

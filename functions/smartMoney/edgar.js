@@ -118,6 +118,49 @@ async function cusipsToTickers(cusips, apiKey) {
   return out;
 }
 
+/**
+ * Resolve a 13D/G or Form 4 filing to its SUBJECT company (the stock being
+ * reported on) and whether the fund is the ACTOR (filer / reporting owner) vs
+ * merely the subject. A fund's submissions list includes both — e.g. a Berkshire
+ * director's Form 4 about Berkshire stock is not a Berkshire "move".
+ *
+ * Returns { actor, ticker, subjectName, subjectCik }. Uses the RAW XML (the
+ * primaryDocument points at the XSL-rendered HTML; strip the "xsl.../" prefix).
+ * Pre-Dec-2024 SGML 13D/Gs lack this XML → treated as non-actor (skipped).
+ */
+async function resolveFiling(filing, fundCik) {
+  const padf = pad(fundCik);
+  const cikN = Number(filing.cik);
+  const rawDoc = String(filing.primaryDoc || "").replace(/^xsl[^/]*\//, "");
+  if (!rawDoc) return { actor: false };
+  let body;
+  try { body = await secGet(`https://www.sec.gov/Archives/edgar/data/${cikN}/${filing.accession.replace(/-/g, "")}/${rawDoc}`, "text"); }
+  catch { return { actor: false }; }
+
+  if (/^4/.test(filing.form)) {
+    const owners = [...body.matchAll(/<rptOwnerCik>\s*(\d+)\s*</gi)].map((m) => pad(m[1]));
+    const sym = (body.match(/<issuerTradingSymbol>([^<]*)</i) || [])[1];
+    const ticker = sym && sym.trim() && !/^none$/i.test(sym.trim()) ? sym.trim() : null;
+    const subjectName = (body.match(/<issuerName>([^<]*)</i) || [])[1]?.trim() || null;
+    const subjectCik = (body.match(/<issuerCik>\s*(\d+)/i) || [])[1] || null;
+    return { actor: owners.includes(padf), ticker, subjectName, subjectCik };
+  }
+  // 13D / 13G (modern XML): filer cik vs subject issuerCIK.
+  const filer = (body.match(/<filer>[\s\S]*?<cik>\s*(\d+)/i) || [])[1];
+  const subjectCik = (body.match(/<issuerCIK>\s*(\d+)/i) || [])[1] || null;
+  let subjectName = (body.match(/<issuerName>([^<]*)</i) || [])[1]?.trim() || null;
+  const actor = !!filer && pad(filer) === padf && !!subjectCik;
+  let ticker = null;
+  if (actor && subjectCik) {
+    try {
+      const sj = await secGet(`https://data.sec.gov/submissions/CIK${pad(subjectCik)}.json`);
+      ticker = (sj.tickers && sj.tickers[0]) || null;
+      if (!subjectName) subjectName = sj.name || null;
+    } catch { /* leave ticker null */ }
+  }
+  return { actor, ticker, subjectName, subjectCik };
+}
+
 /** Market-wide feed of today's 13D/13G filings (anyone, not just your watchlist). Atom feed, newest first. */
 async function latestStakeFilings(count = 100) {
   const results = [];
@@ -136,4 +179,4 @@ async function latestStakeFilings(count = 100) {
   return results;
 }
 
-module.exports = { FORMS, recentFilings, load13FHoldings, diffHoldings, cusipsToTickers, latestStakeFilings };
+module.exports = { FORMS, recentFilings, load13FHoldings, diffHoldings, cusipsToTickers, resolveFiling, latestStakeFilings };

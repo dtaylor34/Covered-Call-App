@@ -14,9 +14,10 @@
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
-const { recentFilings, load13FHoldings, diffHoldings, cusipsToTickers, FORMS } = require("./edgar.js");
+const { recentFilings, load13FHoldings, diffHoldings, cusipsToTickers, resolveFiling, FORMS } = require("./edgar.js");
 const { scanTicker, movers } = require("./schwabFlow.js");
 const { SECTOR } = require("./sectors.js");
+const { readHoldings, saveHoldings } = require("./holdingsStore.js");
 // The Schwab OAuth decrypt key — flowIntraday binds it so ensureFreshToken() can
 // read process.env.SCHWAB_ENC_KEY when it refreshes the token in schedule context.
 const { SCHWAB_ENC_KEY } = require("../schwab")._internal;
@@ -31,7 +32,7 @@ const openfigiKey = () => process.env.OPENFIGI_KEY || undefined;
 const cfg = async () => (await db.doc("smartMoney/config").get()).data();
 
 /** Weekdays 6:15pm PT: new 13D/G stakes and Form 4s from watched funds (the fastest named signal). */
-const edgarDaily = onSchedule({ schedule: "15 18 * * 1-5", timeZone: "America/Los_Angeles" }, async () => {
+const edgarDaily = onSchedule({ schedule: "15 18 * * 1-5", timeZone: "America/Los_Angeles", timeoutSeconds: 300, memory: "1GiB" }, async () => {
   const { watchlist } = await cfg();
   for (const f of watchlist) {
     const filings = await recentFilings(f.cik, [...FORMS.stakes, ...FORMS.insider, ...FORMS.holdings]);
@@ -40,9 +41,14 @@ const edgarDaily = onSchedule({ schedule: "15 18 * * 1-5", timeZone: "America/Lo
       if ((await seen.get()).exists) continue;
       await seen.set({ ...fl, fund: f.name, seenAt: FieldValue.serverTimestamp() });
       if (FORMS.holdings.includes(fl.form)) { await process13F(f, fl); continue; }
-      // 13D/G + Form 4: record as an event; the subject company comes from the filing header.
+      // 13D/G + Form 4: resolve the subject company and keep only filings where the
+      // FUND is the actor (filer / reporting owner) — a fund's feed also contains
+      // filings where it is merely the subject (e.g. directors trading its stock).
+      const r = await resolveFiling(fl, f.cik);
+      if (!r.actor) continue;
       await db.collection("fundEvents").add({
-        fund: f.name, cik: fl.cik, ticker: null, action: fl.form.includes("13D") ? "activist" : fl.form.startsWith("4") ? "insider" : "stake",
+        fund: f.name, cik: fl.cik, ticker: r.ticker || null, issuer: r.subjectName || null,
+        action: fl.form.includes("13D") ? "activist" : fl.form.startsWith("4") ? "insider" : "stake",
         form: fl.form, filedAt: fl.filedAt, url: fl.url, source: "SEC EDGAR",
       });
     }
@@ -73,9 +79,8 @@ async function process13F(fund, filing) {
   // Previous quarter's holdings, if we stored them.
   const prevSnap = await db.collection("smartMoney/meta/holdings").where("cik", "==", filing.cik)
     .where("period", "<", filing.periodOfReport).orderBy("period", "desc").limit(1).get();
-  const prev = prevSnap.empty ? [] : prevSnap.docs[0].data().positions;
-  await db.doc(`smartMoney/meta/holdings/${filing.cik}_${filing.periodOfReport}`)
-    .set({ cik: filing.cik, period: filing.periodOfReport, positions: curr });
+  const prev = prevSnap.empty ? [] : readHoldings(prevSnap.docs[0].data());
+  await saveHoldings(db, filing.cik, filing.periodOfReport, curr); // gzipped; fits large filers
   if (!prev.length) return; // first quarter seen: baseline only
 
   const events = diffHoldings(prev, curr).filter((e) => e.action !== "hold");
