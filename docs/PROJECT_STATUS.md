@@ -33,6 +33,18 @@ Smart Money open items:
 - **Citadel 13F > 1 MiB/doc**: fixed via gzip in `holdingsStore.js` (backward-compatible reads). ✓ done.
 - Backfill is historical-only; ongoing moves land via the scheduled jobs. 13F data lags ≤45 days (labels are retrospective).
 
+## 🧵 Work in flight (resume here — as of 2026-12-10)
+Open threads mid-conversation; uncommitted edits are on disk (`git status`), not pushed/deployed.
+
+1. **Strike-range presets on the Covered Calls dashboard** (partially built, NOT deployed).
+   - Goal: replace the fixed 95–120% / top-20 limit with selectable bands: **±5% · ±10% · ±15% · ±20% · ±30% · All**.
+   - **Done (uncommitted):** `functions/engine/scoring.js` — `limit` is now a config field (was hard `slice(0,20)`). `functions/index.js` — `getCoveredCalls` accepts `request.data.range`, maps via `STRIKE_RANGES`, keys cache by range, passes config to `scoreCoveredCalls`.
+   - **TODO:** (a) `src/components/CoveredCallsDashboard.jsx` — replace the strike slider (~lines 436–488) with a 6-button segmented control; add `strikeRange` state; derive strikeMin/Max for the client filter + $ display ("All" → show "All strikes"). (b) `src/hooks/useMarketData.js` — `useCoveredCalls(symbol, range)` passes `{ symbol, range }` + refetches on change. (c) Deploy `firebase deploy --only functions:getCoveredCalls` (cache TTL ~5min). `getFullChain` already returns the full chain, so "All" needs no provider change.
+2. **Options "Transactions"** (awaiting user choice). The Options P&L already lives in the **Trades** tab (`OptionsTradesTab`, id `transactions`) + **History** tab. Proposed fix: rename shared "Trades" → "Transactions" in `src/views/Dashboard.jsx` TABS (affects BOTH products). Not started.
+3. **Google Analytics** (awaiting GA4 Measurement ID `G-…`). App currently uses CUSTOM analytics → Firestore `analyticsEvents` (not GA). Wire `getAnalytics(app)` in `src/firebase.js` (needs `measurementId`; enable Analytics in Firebase console) or gtag in `index.html`.
+4. **Lock down sign-up** (offered, optional). App is login-gated but registration is OPEN (email/Google/Apple + trial; `FAMILY34` = free). To make private: a Firebase blocking function with an email allowlist.
+5. **Options archive feature** (complete, uncommitted): `src/components/OptionsClosedTable.jsx` (new) + `OptionsWorkingTab.jsx` — closed-trades archive + track-record (realized profit / invested / gain% / win-loss) on the Options Working tab. Ready to commit.
+
 ## ⏳ Immediate next action (awaiting user)
 - **Options live marks — is it Schwab or Yahoo?** Just shipped v2.6.9 (⟲ Update prices button, source+timestamp badge, strike window 50→250). **User to click "Update prices" on Options → Working and report the badge:**
   - `● Schwab live · <time>` → fixed (the strike-window fix did it).
