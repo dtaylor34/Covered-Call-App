@@ -108,7 +108,7 @@ export default function WorkingPositionsTab2() {
         {/* Desktop column header */}
         {desk && (
           <div style={{ display: "grid", gridTemplateColumns: COLS, gap: 16, alignItems: "center", background: T.card, padding: "11px 24px", color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1.3, fontFamily: T.fontMono }}>
-            {["POSITION", "STRATEGY", "EXPIRATION", "P&L AT A GLANCE", "NET P&L", ""].map((h, i) => <span key={i}>{h}</span>)}
+            {["POSITION", "STRATEGY", "EXPIRATION", "P&L AT A GLANCE", "PREMIUM KEPT", ""].map((h, i) => <span key={i}>{h}</span>)}
           </div>
         )}
 
@@ -313,10 +313,12 @@ function PositionRow({ T, r, desk, isMobile, open, toggle, lots, onUpdateLive, o
         {/* P&L at a glance */}
         <div style={{ gridColumn: desk ? "auto" : "1 / 4", minWidth: 0 }}>{PnlBar}</div>
 
-        {/* Net P&L */}
-        <div style={{ gridColumn: desk ? "auto" : "2 / 3", gridRow: desk ? "auto" : "1", justifySelf: desk ? "start" : "end", textAlign: desk ? "left" : "right", display: "grid", gap: 2 }}>
-          <span style={{ color: tone, fontSize: 19, fontWeight: 800, fontFamily: T.fontMono }}>{net == null ? "—" : signed(net)}</span>
-          <span style={{ color: T.textDim, fontSize: 11 }}>{net == null ? "Not available" : "If closed now"}</span>
+        {/* Premium kept now (how much of the premium you'd walk away with if you
+            closed here) + current share value underneath. */}
+        <div title={`Premium kept if you closed now = premium received (${money(c.premium)}) − cost to close (${money(c.buyback)}). Below: current value of the ${c.shares} shares.`}
+          style={{ gridColumn: desk ? "auto" : "2 / 3", gridRow: desk ? "auto" : "1", justifySelf: desk ? "start" : "end", textAlign: desk ? "left" : "right", display: "grid", gap: 2 }}>
+          <span style={{ color: c.kept >= 0 ? T.success : T.danger, fontSize: 19, fontWeight: 800, fontFamily: T.fontMono }}>{signed(c.kept)}</span>
+          <span style={{ color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>{c.marketValue > 0 ? `${money(c.marketValue)} shares` : "premium kept"}</span>
         </div>
 
         {/* Chevron */}
