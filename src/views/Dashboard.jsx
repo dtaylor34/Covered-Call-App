@@ -267,7 +267,7 @@ export default function Dashboard() {
               <div style={{ fontSize: 10, color: T.textDim, fontFamily: T.fontMono }}>{email}</div>
             </div>
             {/* Site switch — toggle between the two products */}
-            <div role="group" aria-label="Switch product" style={{ display: "flex", background: T.bg, border: `1px solid ${T.border}`, borderRadius: 8, padding: 3, gap: 2, marginLeft: isMobile ? 0 : 6 }}>
+            <div role="group" aria-label="Switch product" style={{ display: "flex", flexWrap: "wrap", background: T.bg, border: `1px solid ${T.border}`, borderRadius: 8, padding: 3, gap: 2, marginLeft: isMobile ? 0 : 6 }}>
               {[{ m: "coveredCalls", label: "Covered Calls" }, { m: "options", label: "Options" }, { m: "smartMoney", label: "Smart Money" }, { m: "charts", label: "Charts" }].map(({ m, label }) => (
                 <button key={m} onClick={() => { setAppMode(m); if (m !== "options" && ["strategies", "backtest"].includes(activeTab)) setActiveTab("dashboard"); }} aria-pressed={appMode === m} style={{
                   padding: "5px 11px", borderRadius: 6, border: "none", cursor: "pointer",
