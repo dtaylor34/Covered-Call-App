@@ -25,6 +25,19 @@ import {
 
 const POPULAR = ["ANT", "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "SPY"];
 
+// Strike-range presets. `key` matches STRIKE_RANGES in functions/index.js (the
+// backend widens both the strike band and the result cap per preset); min/max
+// (% of stock price) drive the client-side filter + the $ range display.
+// "All" → no strike filter (min 0, max ∞).
+const STRIKE_PRESETS = [
+  { key: "n5",  label: "±5%",  min: 95, max: 105 },
+  { key: "n10", label: "±10%", min: 90, max: 110 },
+  { key: "n15", label: "±15%", min: 85, max: 115 },
+  { key: "n20", label: "±20%", min: 80, max: 120 },
+  { key: "n30", label: "±30%", min: 70, max: 130 },
+  { key: "all", label: "All",  min: 0,  max: Infinity },
+];
+
 function DelayInfoIcon() {
   const { T } = useTheme();
   const [show, setShow] = useState(false);
@@ -99,13 +112,15 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
 
   const { addToSearchHistory, updateSearchHistoryEntry, searchHistory, currentUser } = useAuth();
   const { quote, loading: quoteLoading, error: quoteError } = useStockQuote(activeSymbol);
-  const { scores, loading: scoresLoading, error: scoresError, refresh } = useCoveredCalls(activeSymbol);
 
-  // ── Scanner filters (applied client-side to recommendations) ──
-  const [strikeMin, setStrikeMin] = useState(95);  // % of stock price
-  const [strikeMax, setStrikeMax] = useState(120); // % of stock price
+  // ── Scanner filters ──
+  // Strike range is a backend-aware preset (widens the band AND the result cap,
+  // then refetches); DTE is a client-side filter over the returned recs.
+  const [strikeRange, setStrikeRange] = useState("n20"); // ±20% default
   const [dteMin, setDteMin] = useState(7);
   const [dteMax, setDteMax] = useState(60);
+
+  const { scores, loading: scoresLoading, error: scoresError, refresh } = useCoveredCalls(activeSymbol, strikeRange);
 
   // Debounce ref to avoid rapid Firestore writes
   const saveTimeout = useRef(null);
@@ -381,14 +396,16 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
       {/* ── Recommendations Table ── */}
       {scores && scores.recommendations && (() => {
         const stockPrice = scores.underlyingPrice || quote?.price || 1;
+        const preset = STRIKE_PRESETS.find(p => p.key === strikeRange) || STRIKE_PRESETS[3];
         const filtered = scores.recommendations.filter(r =>
-          r.strike >= stockPrice * (strikeMin / 100) &&
-          r.strike <= stockPrice * (strikeMax / 100) &&
+          r.strike >= stockPrice * (preset.min / 100) &&
+          r.strike <= stockPrice * (preset.max / 100) &&
           r.daysToExpiration >= dteMin &&
           r.daysToExpiration <= dteMax
         );
-        const strikeMinDollar = (stockPrice * strikeMin / 100).toFixed(2);
-        const strikeMaxDollar = (stockPrice * strikeMax / 100).toFixed(2);
+        const strikeRangeLabel = preset.key === "all"
+          ? "All strikes"
+          : `$${(stockPrice * preset.min / 100).toFixed(2)} – $${(stockPrice * preset.max / 100).toFixed(2)}`;
 
         return (
         <div style={{
@@ -437,53 +454,33 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
             <div>
               <div style={{ fontSize: 10, color: T.textDim, fontFamily: T.fontMono, marginBottom: 6, letterSpacing: 0.5, textTransform: "uppercase" }}>
                 Strike Range
-                <span style={{ color: T.accent, marginLeft: 8 }}>
-                  ${strikeMinDollar} – ${strikeMaxDollar}
-                </span>
+                <span style={{ color: T.accent, marginLeft: 8 }}>{strikeRangeLabel}</span>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono }}>{strikeMin}%</span>
-                <div style={{ position: "relative", width: 180, height: 20 }}>
-                  {/* Track */}
-                  <div style={{
-                    position: "absolute", top: "50%", left: 0, right: 0, height: 3,
-                    background: T.border, borderRadius: 2, transform: "translateY(-50%)",
-                  }} />
-                  {/* Active track */}
-                  <div style={{
-                    position: "absolute", top: "50%", height: 3, borderRadius: 2,
-                    background: T.accent, transform: "translateY(-50%)",
-                    left: `${((strikeMin - 90) / 50) * 100}%`,
-                    width: `${((strikeMax - strikeMin) / 50) * 100}%`,
-                  }} />
-                  <input type="range" min={90} max={140} step={1} value={strikeMin}
-                    onChange={e => setStrikeMin(Math.min(Number(e.target.value), strikeMax - 2))}
-                    style={{ position: "absolute", width: "100%", opacity: 0, cursor: "pointer", zIndex: 2, height: "100%" }}
-                  />
-                  <input type="range" min={90} max={140} step={1} value={strikeMax}
-                    onChange={e => setStrikeMax(Math.max(Number(e.target.value), strikeMin + 2))}
-                    style={{ position: "absolute", width: "100%", opacity: 0, cursor: "pointer", zIndex: 3, height: "100%" }}
-                  />
-                  {/* Thumbs */}
-                  <div style={{
-                    position: "absolute", top: "50%", width: 16, height: 16, borderRadius: "50%",
-                    background: T.accent, boxShadow: T.elevation2, transform: "translate(-50%, -50%)",
-                    left: `${((strikeMin - 90) / 50) * 100}%`, zIndex: 4, pointerEvents: "none",
-                    transition: "box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
-                  }} />
-                  <div style={{
-                    position: "absolute", top: "50%", width: 16, height: 16, borderRadius: "50%",
-                    background: T.accent, boxShadow: T.elevation2, transform: "translate(-50%, -50%)",
-                    left: `${((strikeMax - 90) / 50) * 100}%`, zIndex: 4, pointerEvents: "none",
-                    transition: "box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
-                  }} />
-                </div>
-                <span style={{ fontSize: 10, color: T.textMuted, fontFamily: T.fontMono }}>{strikeMax}%</span>
-                <button onClick={() => { setStrikeMin(95); setStrikeMax(120); }} style={{
-                  fontSize: 9, color: T.textMuted, fontFamily: T.fontMono,
-                  background: "transparent", border: `1px solid ${T.border}`,
-                  borderRadius: 4, padding: "2px 6px", cursor: "pointer",
-                }}>reset</button>
+              <div role="group" aria-label="Strike range" style={{
+                display: "inline-flex", border: `1px solid ${T.border}`,
+                borderRadius: 6, overflow: "hidden",
+              }}>
+                {STRIKE_PRESETS.map((p, i) => {
+                  const active = p.key === strikeRange;
+                  return (
+                    <button
+                      key={p.key}
+                      onClick={() => setStrikeRange(p.key)}
+                      aria-pressed={active}
+                      style={{
+                        padding: "6px 12px", fontSize: 11, fontFamily: T.fontMono,
+                        border: "none",
+                        borderLeft: i === 0 ? "none" : `1px solid ${T.border}`,
+                        background: active ? T.accent : "transparent",
+                        color: active ? "#fff" : T.textDim,
+                        cursor: "pointer", whiteSpace: "nowrap",
+                        transition: "background 0.15s, color 0.15s",
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -541,7 +538,7 @@ export default function CoveredCallsDashboard({ onPositionChange, sharedSymbol, 
             <div style={{ padding: 40, textAlign: "center", color: T.textDim, fontSize: 14 }}>
               {scores.recommendations.length === 0
                 ? <>No covered call opportunities found for {scores.symbol} in the 7–60 day range. This can happen with low-volume or low-IV stocks.</>
-                : <>No results match your current filters. <button onClick={() => { setStrikeMin(95); setStrikeMax(120); setDteMin(7); setDteMax(60); }} style={{ color: T.accent, background: "none", border: "none", cursor: "pointer", fontFamily: T.fontMono, fontSize: 14 }}>Reset filters</button></>
+                : <>No results match your current filters. <button onClick={() => { setStrikeRange("n20"); setDteMin(7); setDteMax(60); }} style={{ color: T.accent, background: "none", border: "none", cursor: "pointer", fontFamily: T.fontMono, fontSize: 14 }}>Reset filters</button></>
               }
             </div>
           ) : (

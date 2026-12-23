@@ -3,21 +3,24 @@
 // & puts, equity + futures/treasury options) with live P&L, per-position charts,
 // and exit actions. Mirrors the Covered Calls Working tab for general options.
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useTheme } from "../contexts/ThemeContext";
 import { useOptionPositions } from "../hooks/useOptionPositions";
 import { optionCalcs, moneyness, daysToExpiry, optType, isLong, freeRollPlan, closedOptionPnL } from "../lib/optionsMath";
 import { useBrokerConnection } from "../hooks/useBrokerConnection";
-import { schwabGetPositions } from "../services/schwabApi";
-import { parseSchwabOptionPositions } from "../lib/schwabPositions";
+import { schwabGetPositions, schwabGetOrders } from "../services/schwabApi";
+import { parseSchwabOptionPositions, parseSchwabOptionOrders } from "../lib/schwabPositions";
 import { useOptionLive } from "../hooks/useOptionLive";
 import { groupIntoStrategies, strategyCalcs, profitTargets, sellTargets } from "../lib/optionStrategies";
 import OptionPositionChart from "./OptionPositionChart";
 import StrategyPositionChart from "./StrategyPositionChart";
+import OptionsClosedTable from "./OptionsClosedTable";
 
 // Comparable key for a leg (ignores account) — used to diff against Schwab's live set.
 const legKey = (p) => `${String(p.sym || "").toUpperCase()}|${String(p.type || "").toUpperCase()}|${Number(p.strike) || 0}|${p.expiry}|${String(p.direction || "long").toLowerCase()}`;
+// Key matching a resting Schwab order (by contract, ignoring side) to its row.
+const orderKey = (p) => `${String(p.sym || "").toUpperCase()}|${optType(p)}|${Number(p.strike) || 0}|${p.expiry}`;
 
 const usd = (n, signed) => {
   const a = Math.abs(n || 0);
@@ -26,16 +29,23 @@ const usd = (n, signed) => {
   return (n < -0.005 ? "−" : "") + s;
 };
 const usd0 = (n) => "$" + Math.round(Math.abs(n || 0)).toLocaleString("en-US"); // whole-dollar, for the "= $total" line
-const FEE_PER_CONTRACT = 0.69; // sell/close estimate ($0.65 commission + ~$0.04 regulatory) — used by the Sell-N-now net gain
+// Per-contract options commission. Schwab charges $0 commission on equity
+// options (confirmed against the 12/18 Schwab fills: $0.01 buy / $0.05 sell were
+// regulatory fees only), so the default is 0 — override via the optional arg when
+// an account/broker does charge one. The old $0.65 default overstated every net.
+const COMMISSION_PER_CONTRACT = 0;
+// Close-side fee estimate (regulatory only) used by the Sell-N-now net gain.
+const FEE_PER_CONTRACT = COMMISSION_PER_CONTRACT + 0.04;
 
 // Every fee that DEBITS the account over a round trip (open buy + close sell) of an
 // equity-option position. Regulatory/exchange rates are approximate and change over
 // time. `closePremium` drives the SEC fee (charged on the sale proceeds).
-function optionFees(contracts, closePremium) {
+// `commissionPerContract` defaults to $0 (Schwab); pass a rate for other brokers.
+function optionFees(contracts, closePremium, commissionPerContract = COMMISSION_PER_CONTRACT) {
   const n = Math.max(1, Math.round(contracts || 1));
   const sellProceeds = Math.max(0, Number(closePremium) || 0) * 100 * n;
   const items = [
-    { label: "Commission — $0.65/ct, open + close", amount: 0.65 * n * 2 },
+    ...(commissionPerContract > 0 ? [{ label: `Commission — $${commissionPerContract.toFixed(2)}/ct, open + close`, amount: commissionPerContract * n * 2 }] : [{ label: "Commission — $0 (Schwab options)", amount: 0 }]),
     { label: "Options reg. + clearing (ORF/OCC), both sides", amount: 0.04 * n * 2 },
     { label: "FINRA TAF — on close sale", amount: 0.00279 * n },
     { label: "SEC fee — on close sale", amount: 0.0000278 * sellProceeds },
@@ -88,13 +98,30 @@ function manageChip(T, p, c) {
   const pct = Math.max(0, Math.min(99, Math.round(fr.progressPct)));
   return { label: `⟳ ${pct}%`, color: T.warn, bg: `${T.warn}18`, title: `${pct}% of the way to free-roll — sell ${fr.sellQty} at ${usd(fr.freeRollPrice)} to get your cost back.` };
 }
+// A resting Schwab order on this contract → "WORKING GTC sell 2 @ $7.20, +$740 (+106%)".
+function workingOrderInfo(wo, c) {
+  if (!wo || wo.price == null) return null;
+  const qty = wo.qty || c.qty;
+  const proceeds = wo.price * qty * c.mult;
+  const sideWord = wo.side === "SELL" ? "sell" : "buy";
+  let gain = null, pct = null;
+  if (wo.side === "SELL" && c.long) {        // selling a long to close → realized gain
+    const cost = c.fill * qty * c.mult;
+    gain = proceeds - cost;
+    pct = cost > 0 ? Math.round((gain / cost) * 100) : null;
+  }
+  const working = (wo.status || "").toUpperCase() === "WORKING" || (wo.status || "").toUpperCase() === "QUEUED" || (wo.status || "").toUpperCase() === "ACCEPTED";
+  const label = `${working ? "WORKING " : `${wo.status} `}${wo.tif || ""} ${sideWord} ${qty} @ ${usd(wo.price)}`.replace(/\s+/g, " ").trim();
+  const gainTxt = gain != null ? `${gain >= 0 ? "+" : "−"}$${Math.round(Math.abs(gain)).toLocaleString()}${pct != null ? ` (${pct >= 0 ? "+" : ""}${pct}%)` : ""}` : "";
+  return { label, gainTxt, gain, pct, qty, working, statusText: `Target ${usd(wo.price)} ${wo.tif || ""} ${working ? "working" : (wo.status || "").toLowerCase()}`.replace(/\s+/g, " ").trim() };
+}
 const csExp = (iso) => { const [y, m, d] = String(iso || "").split("-").map(Number); return y ? `${d} ${MON3[(m || 1) - 1]} ${String(y).slice(-2)}` : ""; };
 const msToDate = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : "");
 const dateToMs = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + "T00:00:00").getTime() : null);
 
 export default function OptionsWorkingTab() {
   const { T } = useTheme();
-  const { positions, closed, loading, savePosition, updateLive, closePosition, scaleOut, combineIntoStrategy, ungroupStrategy, deletePosition } = useOptionPositions();
+  const { positions, closed, loading, savePosition, updateLive, closePosition, scaleOut, combineIntoStrategy, ungroupStrategy, deletePosition, updateClosed, deleteClosed } = useOptionPositions();
   const { activeConnection, activeAccount, accounts } = useBrokerConnection();
   const schwabConnected = activeConnection?.status === "connected";
   const mktOpen = marketOpenNow();
@@ -114,6 +141,31 @@ export default function OptionsWorkingTab() {
   const groups = useMemo(() => groupIntoStrategies(livePositions), [livePositions]);
   const multiGroups = useMemo(() => groups.filter((g) => g.multiLeg), [groups]);
   const singleLegs = useMemo(() => groups.filter((g) => !g.multiLeg).map((g) => g.legs[0]), [groups]);
+
+  // Resting (working) option orders from Schwab, keyed by contract — the
+  // authoritative "what order is live on this option" so a row can show
+  // "WORKING GTC sell 2 @ $7.20" and set its status from the order, not 0%.
+  const [workingOrders, setWorkingOrders] = useState({});
+  const acctSig = useMemo(() => (accounts || []).map((a) => a?.hashValue).filter(Boolean).join(","), [accounts]);
+  useEffect(() => {
+    if (!schwabConnected) { setWorkingOrders({}); return; }
+    const accts = (accounts && accounts.length) ? accounts : (activeAccount ? [activeAccount] : []);
+    if (!accts.some((a) => a?.hashValue)) return;
+    let cancelled = false;
+    const load = async () => {
+      const merged = {};
+      for (const acct of accts) {
+        if (!acct?.hashValue || cancelled) continue;
+        const orders = await schwabGetOrders({ accountHash: acct.hashValue }).then((r) => r.data).catch(() => null);
+        if (orders && !cancelled) Object.assign(merged, parseSchwabOptionOrders(orders));
+      }
+      if (!cancelled) setWorkingOrders(merged);
+    };
+    load();
+    const t = setInterval(load, 120000);
+    return () => { cancelled = true; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [schwabConnected, acctSig]);
 
   const acctShort = (p) => { if (!p?.acct && !p?.acctId) return null; const a = (accounts || []).find((x) => x.accountId === p?.acctId) || (accounts || []).find((x) => String(x.accountId || "").slice(-4) === p?.acct); return a?.label || (p.acct ? `··${p.acct}` : null); };
 
@@ -165,8 +217,9 @@ export default function OptionsWorkingTab() {
     const c = optionCalcs(p);
     const m = moneyness(p, p.liveUnderlying ?? p.fillUnderlying);
     const dte = daysToExpiry(p.expiry);
-    return { p, c, m, dte };
-  }).sort((a, b) => (a.dte ?? 1e9) - (b.dte ?? 1e9)), [singleLegs]);
+    const wo = workingOrders[orderKey(p)] || null;
+    return { p, c, m, dte, wo };
+  }).sort((a, b) => (a.dte ?? 1e9) - (b.dte ?? 1e9)), [singleLegs, workingOrders]);
 
   const toggleSel = (id) => setSelected((s) => { const n = { ...s }; if (n[id]) delete n[id]; else n[id] = true; return n; });
   const selectedIds = useMemo(() => Object.keys(selected).filter((id) => singleLegs.some((p) => p.id === id)), [selected, singleLegs]);
@@ -204,6 +257,26 @@ export default function OptionsWorkingTab() {
   }, { cost: 0, credit: 0, callCost: 0, putCost: 0, callValue: 0, putValue: 0, value: 0, pl: 0 }), [livePositions]);
   // Realized P&L banked from closed/scaled-out option trades (0 until you take one).
   const realizedPL = useMemo(() => (closed || []).reduce((s, r) => s + (closedOptionPnL(r).pl || 0), 0), [closed]);
+  // Track record from working orders that have CLOSED — so you can see how you're
+  // trading and the trend: realized profit, capital invested, overall return %,
+  // and win/loss count. Win/loss & gain% use only trades with a known entry price.
+  const archive = useMemo(() => {
+    const a = (closed || []).reduce((acc, r) => {
+      const p = closedOptionPnL(r);
+      const known = !!p.premiumKnown;
+      return {
+        n: acc.n + 1,
+        invested: acc.invested + (p.entryVal != null ? Math.abs(p.entryVal) : 0),
+        realized: acc.realized + (p.pl || 0),
+        known: acc.known + (known ? 1 : 0),
+        wins: acc.wins + (known && p.pl != null && p.pl > 0 ? 1 : 0),
+        losses: acc.losses + (known && p.pl != null && p.pl <= 0 ? 1 : 0),
+      };
+    }, { n: 0, invested: 0, realized: 0, known: 0, wins: 0, losses: 0 });
+    a.gainPct = a.invested > 0 ? (a.realized / a.invested) * 100 : null;
+    a.winPct = a.known > 0 ? Math.round((a.wins / a.known) * 100) : null;
+    return a;
+  }, [closed]);
   const hasShort = useMemo(() => livePositions.some((p) => !isLong(p)), [livePositions]);
   const hasCalls = useMemo(() => livePositions.some((p) => optType(p) === "CALL"), [livePositions]);
   const hasPuts = useMemo(() => livePositions.some((p) => optType(p) === "PUT"), [livePositions]);
@@ -315,10 +388,11 @@ export default function OptionsWorkingTab() {
                 <div key={i} style={{ color: T.textDim, fontSize: 9, fontFamily: T.fontChart, letterSpacing: 0.5, textTransform: "uppercase", fontWeight: 600 }}>{h}</div>
               ))}
             </div>
-            {rows.map(({ p, c, m, dte }) => {
+            {rows.map(({ p, c, m, dte, wo }) => {
               const isOpen = !!open[p.id];
               const isSel = !!selected[p.id];
               const chip = manageChip(T, p, c);
+              const woi = workingOrderInfo(wo, c);
               const fees = optionFees(c.qty, c.live);
               const main = { fontFamily: T.fontChart, fontSize: 13, color: T.text, fontWeight: 700, whiteSpace: "nowrap" };
               const sub = { fontFamily: T.fontChart, fontSize: 10.5, color: T.textDim, whiteSpace: "nowrap", marginTop: 1 };
@@ -349,7 +423,7 @@ export default function OptionsWorkingTab() {
                     {/* Now — current value + per-share + % vs what you paid */}
                     <div style={{ minWidth: 0 }}>
                       <div style={main}>{usd(c.value)}</div>
-                      <div style={sub}>{usd(c.live)}/sh · <span style={{ color: c.pl >= 0 ? T.success : T.danger, fontWeight: 700 }}>{c.plPct >= 0 ? "+" : ""}{c.plPct.toFixed(0)}%</span></div>
+                      <div style={sub}>{usd(c.live)}/sh · <span style={{ color: c.pl >= 0 ? T.success : T.danger, fontWeight: 700 }}>{c.plPct >= 0 ? "+" : ""}{c.plPct.toFixed(1)}%</span></div>
                     </div>
 
                     {/* Fees — every broker/regulatory fee that debits the account, round trip (open + close); itemized in the ⓘ */}
@@ -371,10 +445,18 @@ export default function OptionsWorkingTab() {
                       </>)}
                     </div>
 
-                    <div style={{ minWidth: 0 }}>{chip && <span title={chip.title} style={{ fontSize: 10, fontWeight: 700, color: chip.color, background: chip.bg, padding: "2px 7px", borderRadius: 5, fontFamily: T.fontChart, whiteSpace: "nowrap" }}>{chip.label}</span>}</div>
+                    <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+                      {woi && (
+                        <span title={`Resting order at Schwab on this contract. ${woi.statusText}.${woi.gainTxt ? ` If it fills: ${woi.gainTxt}.` : ""} The app's free-roll plan may differ — see the expanded panel.`}
+                          style={{ fontSize: 9.5, fontWeight: 700, color: T.success, background: `${T.success}1e`, padding: "2px 7px", borderRadius: 5, fontFamily: T.fontChart, whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {woi.label}{woi.gainTxt ? ` · ${woi.gainTxt}` : ""}
+                        </span>
+                      )}
+                      {chip && !(woi && chip.label.startsWith("⟳")) && <span title={chip.title} style={{ fontSize: 10, fontWeight: 700, color: chip.color, background: chip.bg, padding: "2px 7px", borderRadius: 5, fontFamily: T.fontChart, whiteSpace: "nowrap" }}>{chip.label}</span>}
+                    </div>
                     <div style={{ display: "flex", justifyContent: "flex-end", color: T.textDim }}><Chevron open={isOpen} color={T.textDim} /></div>
                   </div>
-                  {isOpen && <OptionDetail T={T} p={p} c={c} m={m} dte={dte} onUpdate={updateLive} onClose={closePosition} onScaleOut={scaleOut} onDelete={deletePosition} acctShort={acctShort(p)} />}
+                  {isOpen && <OptionDetail T={T} p={p} c={c} m={m} dte={dte} wo={wo} positions={livePositions} onUpdate={updateLive} onClose={closePosition} onScaleOut={scaleOut} onDelete={deletePosition} acctShort={acctShort(p)} />}
                 </div>
               );
             })}
@@ -382,6 +464,25 @@ export default function OptionsWorkingTab() {
         </div>
         )}
       </>)}
+
+      {/* Archive — working orders that have closed. The track record (realized
+          profit, capital invested, return %, win/loss) + the full closed list so
+          you can see how you're trading and the trend over time. */}
+      {(closed || []).length > 0 && (
+        <div style={{ marginTop: 24 }}>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+            <h3 style={{ ...h3 }}>Archive · closed trades</h3>
+            <span style={{ color: T.textDim, fontSize: 11, fontFamily: T.fontChart }}>your track record on working orders that have closed — profit, return, and win rate</span>
+          </div>
+          <div style={{ ...card, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12 }}>
+            <Tot T={T} label="Realized profit" sub={<>Closed <span style={{ color: T.text, fontWeight: 700 }}>{archive.n}</span></>} value={usd(archive.realized, true)} color={archive.realized >= 0 ? T.success : T.danger} tip="Net realized profit / loss on every working order you've closed (sum of each trade's realized P&L)." />
+            <Tot T={T} label="Invested" value={usd(archive.invested)} color={T.text} tip="Total premium that moved on entry across all closed trades — paid for longs, received for shorts. The capital you put to work." />
+            <Tot T={T} label="Gain" value={archive.gainPct == null ? "—" : `${archive.gainPct >= 0 ? "+" : "−"}${Math.abs(archive.gainPct).toFixed(1)}%`} color={archive.gainPct == null ? T.textDim : archive.gainPct >= 0 ? T.success : T.danger} tip="Realized profit ÷ invested — your overall return on the capital deployed into closed trades." />
+            <Tot T={T} label="Win / loss" value={archive.known ? `${archive.wins}–${archive.losses}${archive.winPct != null ? ` (${archive.winPct}%)` : ""}` : "—"} color={T.text} tip={`Wins minus losses on closed trades with a known entry price — a win is a positive realized P&L.${archive.known < archive.n ? ` Excludes ${archive.n - archive.known} trade${archive.n - archive.known === 1 ? "" : "s"} missing an entry price.` : ""}`} />
+          </div>
+          <OptionsClosedTable T={T} closed={closed} updateClosed={updateClosed} deleteClosed={deleteClosed} />
+        </div>
+      )}
     </div>
   );
 }
@@ -513,16 +614,38 @@ function MStat({ T, label, value, sub, color, tip }) {
 
 // Per-position management: the "sell half, run the rest free" plan + a one-tap
 // scale-out. Long lots get the free-roll math; shorts get a short-management note.
-function ManagePanel({ T, p, c, onScaleOut }) {
+function ManagePanel({ T, p, c, wo, positions = [], onScaleOut }) {
   const fr = freeRollPlan(p);
+  const woi = workingOrderInfo(wo, c);
+  // The resting broker order vs the app's "sell half" plan — called out when they
+  // differ (e.g. plan: sell 1 @ $7.00, keep 1; order at Schwab: sell 2 @ $7.20).
+  const planDiffers = woi && fr.applicable && (woi.qty !== fr.sellQty || (wo?.price != null && fr.freeRollPrice != null && Math.abs(wo.price - fr.freeRollPrice) > 0.01));
+  const workingOrderNote = woi && (
+    <div style={{ marginBottom: 12, padding: "9px 12px", borderRadius: 8, border: `1px solid ${T.success}44`, background: `${T.success}10`, color: T.text, fontSize: 12, fontFamily: T.fontChart, lineHeight: 1.5 }}>
+      <b style={{ color: T.success }}>At Schwab:</b> {woi.label}{woi.gainTxt ? ` — if it fills, ${woi.gainTxt}` : ""}.
+      {planDiffers && <div style={{ color: T.textDim, marginTop: 3 }}>Note: your resting order ({woi.qty} @ {usd(wo.price)}) differs from the free-roll plan below (sell {fr.sellQty} @ {fr.freeRollPrice != null ? usd(fr.freeRollPrice) : "—"}).</div>}
+    </div>
+  );
   const [qty, setQty] = useState(String(fr.sellQty || 1));
   const [px, setPx] = useState(String(c.live ?? c.fill ?? ""));
   const [busy, setBusy] = useState(false);
+  // Selling a LONG option that you hold against a SHORT of the same underlying/type
+  // removes a hedge — the short becomes (more) naked and the broker raises the
+  // margin requirement. Flag it so a "sell to free-roll" doesn't surprise you.
+  const hedgedShort = c.long
+    ? (positions || []).find((o) => o.id !== p.id && String(o.sym || "").toUpperCase() === String(p.sym || "").toUpperCase() && optType(o) === optType(p) && !isLong(o))
+    : null;
+  const marginNote = hedgedShort && (
+    <div style={{ marginBottom: 12, padding: "9px 12px", borderRadius: 8, border: `1px solid ${(T.warn || T.warning)}44`, background: `${(T.warn || T.warning)}12`, color: T.text, fontSize: 12, fontFamily: T.fontChart, lineHeight: 1.5 }}>
+      ⚠ <b>Margin note:</b> this long {optType(p).toLowerCase()} hedges your short {hedgedShort.sym} {usd(hedgedShort.strike)} {optType(hedgedShort).toLowerCase()} (×{Math.max(1, Math.round(hedgedShort.contracts || 1))}). Selling it uncovers that short and will raise your margin requirement — check buying power before you sell.
+    </div>
+  );
 
   if (!c.long && !fr.freeRunning) {
     return (
       <div style={panelWrap(T)}>
         <div style={panelTitle(T)}>Managing a short</div>
+        {workingOrderNote}
         <div style={{ color: T.textDim, fontSize: 12.5, fontFamily: T.fontChart }}>
           You collected {usd(c.cost)} in credit. Standard rule: buy it back near ~50% of max (≈ {usd(c.cost * 0.5)} to close) to lock the gain, or manage inside 21 DTE. Free-roll doesn’t apply to a short.
         </div>
@@ -531,6 +654,7 @@ function ManagePanel({ T, p, c, onScaleOut }) {
   }
 
   const sellNow = Math.max(1, Math.min(Math.round(Number(qty) || 0), c.qty));
+  const overSell = Math.round(Number(qty) || 0) > c.qty; // asking to sell more than held
   const barPct = Math.max(0, Math.min(100, Math.round(fr.progressPct)));
   const ladder = sellTargets(p, [25, 50, 75, 100]); // premium + proceeds + stock-needed per gain rung
   const sell = async () => { setBusy(true); try { await onScaleOut(p.id, sellNow, Number(px) || 0); } finally { setBusy(false); } };
@@ -538,6 +662,8 @@ function ManagePanel({ T, p, c, onScaleOut }) {
   return (
     <div style={panelWrap(T)}>
       <div style={panelTitle(T)}>Free-roll plan</div>
+      {workingOrderNote}
+      {marginNote}
       {fr.freeRunning ? (
         <div style={{ color: T.success, fontSize: 12.5, fontFamily: T.fontChart, marginBottom: 12 }}>
           ✓ Running free — you’ve pulled {usd(fr.recovered)} back out (your full {usd(fr.origCost)} cost). These {c.qty} contract{c.qty === 1 ? "" : "s"} are house money; anything from here is pure profit.
@@ -586,7 +712,7 @@ function ManagePanel({ T, p, c, onScaleOut }) {
             {ladder.map((t) => (
               <div key={t.pct} style={{ padding: "6px 9px", borderRadius: 7, background: t.free ? `${T.accent}18` : T.card, border: `1px solid ${t.free ? T.accent + "66" : T.border}` }}>
                 <div style={{ fontFamily: T.fontChart, fontSize: 12, color: t.free ? T.accent : T.text, fontWeight: 700, whiteSpace: "nowrap" }}>+{t.pct}% → {usd(t.premium)} <span style={{ color: T.success, fontWeight: 700 }}>+{usd0((t.premium - c.fill) * c.mult * c.qty)}</span></div>
-                <div style={{ fontFamily: T.fontChart, fontSize: 10, color: T.textDim }}>{t.underlying ? `${p.sym} ≈ ${usd(t.underlying)}` : "—"}{t.free ? " · free-roll" : ""}</div>
+                <div style={{ fontFamily: T.fontChart, fontSize: 10, color: T.textDim }}>{t.underlying ? `${p.sym} ≈ ${usd(t.underlying)} est.` : "—"}{t.free ? " · free-roll" : ""}</div>
               </div>
             ))}
           </div>
@@ -606,11 +732,16 @@ function ManagePanel({ T, p, c, onScaleOut }) {
         </button>
         <span style={{ color: T.textDim, fontSize: 10.5, fontFamily: T.fontChart, maxWidth: 220 }}>Records {sellNow} to history; the rest stays open, flagged free-running once your cost is back.</span>
       </div>
+      {overSell && (
+        <div style={{ marginTop: 8, color: T.warn || T.warning, fontSize: 11, fontFamily: T.fontChart, lineHeight: 1.45 }}>
+          ⚠ You only hold {c.qty} contract{c.qty === 1 ? "" : "s"} — selling more than that opens a NEW short position (not a scale-out). Capped at {c.qty}; selling {sellNow}.
+        </div>
+      )}
     </div>
   );
 }
 
-function OptionDetail({ T, p, c, m, dte, onUpdate, onClose, onScaleOut, onDelete, acctShort }) {
+function OptionDetail({ T, p, c, m, dte, wo, positions, onUpdate, onClose, onScaleOut, onDelete, acctShort }) {
   const [exit, setExit] = useState(String(p.livePrice ?? p.fillPrice ?? ""));
   const [confirmDel, setConfirmDel] = useState(false);
   // Gain targets translated to the underlying price needed (via BS) → chart lines.
@@ -642,7 +773,7 @@ function OptionDetail({ T, p, c, m, dte, onUpdate, onClose, onScaleOut, onDelete
         targetLevels={chartTargets}
       />
 
-      <ManagePanel T={T} p={p} c={c} onScaleOut={onScaleOut} />
+      <ManagePanel T={T} p={p} c={c} wo={wo} positions={positions} onScaleOut={onScaleOut} />
 
       {/* Editable live marks */}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
@@ -650,6 +781,8 @@ function OptionDetail({ T, p, c, m, dte, onUpdate, onClose, onScaleOut, onDelete
           <input defaultValue={p.livePrice ?? p.fillPrice} onBlur={(e) => onUpdate(p.id, { livePrice: Number(e.target.value) || 0 })} style={editStyle} /></label>
         <label style={{ fontSize: 11, color: T.textDim }}>Underlying now<br />
           <input defaultValue={p.liveUnderlying ?? ""} placeholder="—" onBlur={(e) => onUpdate(p.id, { liveUnderlying: Number(e.target.value) || null })} style={editStyle} /></label>
+        <label style={{ fontSize: 11, color: T.textDim }} title="The underlying's price when you opened this option — used for the entry marker on the chart. Correct it here if an import stored the wrong value.">Underlying @ entry<br />
+          <input defaultValue={p.fillUnderlying ?? ""} placeholder="—" onBlur={(e) => onUpdate(p.id, { fillUnderlying: Number(e.target.value) || null })} style={editStyle} /></label>
         <label style={{ fontSize: 11, color: T.textDim }}>Entry date<br />
           <input type="date" defaultValue={msToDate(p.openedAtMs)} onChange={(e) => { const ms = dateToMs(e.target.value); if (ms) onUpdate(p.id, { openedAtMs: ms }); }} style={{ ...editStyle, width: 150 }} /></label>
       </div>

@@ -10,7 +10,7 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "../firebase";
 import { AnalyticsEvents } from "../services/analytics";
 import { useBrokerConnection } from "./useBrokerConnection";
-import { schwabGetOptionChain } from "../services/schwabApi";
+import { schwabGetOptionChain, schwabGetQuotes } from "../services/schwabApi";
 
 // ── Cloud Function references ──
 const fnGetQuote = httpsCallable(functions, "getStockQuote");
@@ -30,6 +30,8 @@ const fnGetProviderStatus = httpsCallable(functions, "getProviderStatus");
  * @returns {{ quote, loading, error, refresh }}
  */
 export function useStockQuote(symbol, refreshInterval = 60000) {
+  const { activeConnection } = useBrokerConnection();
+  const schwabOn = activeConnection?.status === "connected";
   const [quote, setQuote] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -41,7 +43,29 @@ export function useStockQuote(symbol, refreshInterval = 60000) {
     setError(null);
     try {
       const result = await fnGetQuote({ symbol });
-      setQuote(result.data);
+      let q = result.data;
+      // One price everywhere: when Schwab is connected, overlay its real-time
+      // price (the same source the Working portfolio uses) onto Yahoo's quote so
+      // the header and the "Live stock" field agree. Yahoo's fundamentals (name,
+      // market cap, 52-week range, yield) are kept — Schwab's quote lacks them.
+      if (schwabOn && q && !q.error) {
+        try {
+          const r = await schwabGetQuotes({ symbols: [symbol] });
+          const sq = (r?.data?.quotes || [])[0];
+          if (sq && sq.lastPrice > 0) {
+            const prevClose = q.previousClose ?? (q.price != null && q.change != null ? q.price - q.change : null);
+            q = {
+              ...q,
+              price: sq.lastPrice,
+              change: prevClose != null ? sq.lastPrice - prevClose : q.change,
+              changePercent: prevClose ? ((sq.lastPrice - prevClose) / prevClose) * 100 : q.changePercent,
+              quoteTimeMs: sq.quoteTimeMs || null,
+              source: "schwab",
+            };
+          }
+        } catch { /* keep the Yahoo quote */ }
+      }
+      setQuote(q);
     } catch (err) {
       setError(err.message || "Failed to fetch quote");
       AnalyticsEvents.apiError("getStockQuote", err.code, err.message);
@@ -49,7 +73,7 @@ export function useStockQuote(symbol, refreshInterval = 60000) {
     } finally {
       setLoading(false);
     }
-  }, [symbol]);
+  }, [symbol, schwabOn]);
 
   useEffect(() => {
     fetch();
@@ -73,16 +97,25 @@ export function useStockQuote(symbol, refreshInterval = 60000) {
  */
 export function normalizeSchwabChain(raw) {
   const out = { underlyingPrice: raw?.underlyingPrice || 0, chain: {} };
-  const leg = (l, kStr) => ({
+  const leg = (l, kStr) => {
+    // Price an option at its MARK (or the bid/ask midpoint), never the last trade
+    // or prior close — a thin/after-hours contract's last print goes stale and
+    // freezes while the stock keeps moving (the $10.75-vs-$14.40 bug).
+    const mid = l?.bid > 0 && l?.ask > 0 ? (l.bid + l.ask) / 2 : 0;
+    const mark = l?.mark || mid || l?.last || 0;
+    return {
     strike: l?.strikePrice ?? parseFloat(kStr),
-    lastPrice: l?.last || l?.mark || 0,
+    mark,
+    lastPrice: mark,                  // consumers read `lastPrice` as "the price"
+    lastTrade: l?.last || 0,          // keep the raw last trade for reference
     bid: l?.bid || 0,
     ask: l?.ask || 0,
     impliedVolatility: (l?.volatility || 0) / 100,
     delta: l?.delta ?? null,
     openInterest: l?.openInterest || 0,
     volume: l?.totalVolume || 0,
-  });
+    };
+  };
   const add = (map, side) => {
     for (const expKey of Object.keys(map || {})) {
       const date = expKey.split(":")[0];
@@ -166,9 +199,11 @@ export function useOptionsChain(symbol, expiration = null) {
  * Fetch scored covered call recommendations.
  *
  * @param {string} symbol - Ticker symbol (null to skip)
+ * @param {string} [range] - Strike-range preset key (n5/n10/n15/n20/n30/all);
+ *   null → backend defaults (95–120%, top 20). Refetches when it changes.
  * @returns {{ scores, loading, error, refresh }}
  */
-export function useCoveredCalls(symbol) {
+export function useCoveredCalls(symbol, range = null) {
   const [scores, setScores] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -178,7 +213,7 @@ export function useCoveredCalls(symbol) {
     setLoading(true);
     setError(null);
     try {
-      const result = await fnGetCoveredCalls({ symbol });
+      const result = await fnGetCoveredCalls(range ? { symbol, range } : { symbol });
       setScores(result.data);
     } catch (err) {
       setError(err.message || "Failed to score covered calls");
@@ -187,7 +222,7 @@ export function useCoveredCalls(symbol) {
     } finally {
       setLoading(false);
     }
-  }, [symbol]);
+  }, [symbol, range]);
 
   useEffect(() => { fetch(); }, [fetch]);
 

@@ -480,6 +480,7 @@ exports.schwabGetQuotes = onCall(CRYPTO_OPTS, async (request) => {
   const quotes = Object.entries(data || {}).map(([symbol, q]) => ({
     symbol,
     lastPrice:    q?.quote?.lastPrice  || q?.quote?.mark || 0,
+    mark:         q?.quote?.mark       || q?.quote?.lastPrice || 0,
     bidPrice:     q?.quote?.bidPrice   || 0,
     askPrice:     q?.quote?.askPrice   || 0,
     openPrice:    q?.quote?.openPrice  || 0,
@@ -488,6 +489,9 @@ exports.schwabGetQuotes = onCall(CRYPTO_OPTS, async (request) => {
     volume:       q?.quote?.totalVolume || 0,
     netChange:    q?.quote?.netChange  || 0,
     netChangePct: q?.quote?.netPercentChange || 0,
+    // Broker-reported quote time (ms epoch) so the client can show "as of" and
+    // flag stale quotes. Schwab gives epoch-ms in quoteTimeInLong/tradeTimeInLong.
+    quoteTimeMs:  q?.quote?.quoteTimeInLong || q?.quote?.tradeTimeInLong || null,
     fetchedAt:    new Date().toISOString(),
   }));
 

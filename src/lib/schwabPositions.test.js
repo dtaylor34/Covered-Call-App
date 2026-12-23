@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseSchwabPositions, parseSchwabOptionPositions, parseOccSymbol, parseSchwabOrders, parseSchwabGtcOrders } from "./schwabPositions";
+import { parseSchwabPositions, parseSchwabOptionPositions, parseOccSymbol, parseSchwabOrders, parseSchwabGtcOrders, parseSchwabOptionOrders } from "./schwabPositions";
 import { positionCalcs } from "./coveredCallMath";
 
 // Mock Schwab Trader API response: 200 META shares + 2 short $820 calls (the META example).
@@ -153,5 +153,30 @@ describe("parseSchwabGtcOrders", () => {
     expect(out["META|800|2026-11-06"].gtc).toBe(2);
     expect(out["META|800|2026-11-06"].status).toBe("WORKING");
     expect(out["META|800|2026-11-06"].placedMs).toBe(new Date("2026-10-02T12:34:15+0000").getTime());
+  });
+});
+
+describe("parseSchwabOptionOrders", () => {
+  it("captures a working GTC sell-to-close on a long put (the ANT example)", () => {
+    const orders = [
+      {
+        status: "WORKING", price: 7.20, duration: "GOOD_TILL_CANCEL", enteredTime: "2026-12-01T14:00:00+0000",
+        orderLegCollection: [{
+          instruction: "SELL_TO_CLOSE", quantity: 2,
+          instrument: { assetType: "OPTION", symbol: "ANT   270108P00125000", putCall: "PUT", underlyingSymbol: "ANT" },
+        }],
+      },
+      { status: "FILLED", price: 1.0, orderLegCollection: [{ instruction: "SELL_TO_CLOSE", instrument: { symbol: "ANT   270108P00125000" } }] }, // ignored
+      { status: "WORKING", price: 5.0, orderLegCollection: [{ instruction: "BUY_TO_OPEN", instrument: { symbol: "AAA" } }, { instruction: "SELL_TO_OPEN", instrument: { symbol: "BBB" } }] }, // multi-leg ignored
+    ];
+    const out = parseSchwabOptionOrders(orders);
+    const o = out["ANT|PUT|125|2027-01-08"];
+    expect(o).toBeTruthy();
+    expect(o.price).toBe(7.20);
+    expect(o.qty).toBe(2);
+    expect(o.side).toBe("SELL");
+    expect(o.tif).toBe("GTC");
+    expect(o.status).toBe("WORKING");
+    expect(Object.keys(out)).toHaveLength(1); // the filled + multi-leg orders are excluded
   });
 });

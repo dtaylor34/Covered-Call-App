@@ -7,6 +7,7 @@ import { describe, it, expect } from "vitest";
 import {
   callVal, callDelta, positionCalcs, stoplight, gtcFillEstimate,
   effectiveLotCost, freeLotSignal, deliveryOrder, washSale, taxEstimate, strikeStep,
+  priceTick, roundToTick,
 } from "./coveredCallMath";
 
 // PFE: bought 100 @ $27.80, sold 1× Oct-16 '26 $28 call @ $0.55,
@@ -106,6 +107,67 @@ describe("lots — delivery, free-lot signal, wash sale (PFE)", () => {
   it("a lot in profit is never wash-flagged", () => {
     const w = washSale(PFE_LOTS[2], PFE_LOTS, TODAY, 27.775); // 26.40 < 27.775 → gain
     expect(w.wash).toBe(false);
+  });
+});
+
+// ── Schwab alignment: the 12/18 META 700 call (docs checklist, section 6) ──────
+// 100 shares @ $34.68 cost basis, 1× 700 call sold for $1,054.97 ($10.5497/sh),
+// expiration day, live stock $714.21, live call mark $14.40.
+const META = {
+  contracts: 1, fillStock: 34.68, fillCall: 10.5497, strike: 700,
+  liveStock: 714.21, liveCall: 14.40, daysToExpiry: 0, iv: 0.5,
+};
+
+describe("Schwab alignment — META 700 call at expiry (section 6)", () => {
+  const c = positionCalcs(META);
+  it("call price (mark) → $14.40", () => expect(c.effLiveCall).toBeCloseTo(14.40, 2));
+  it("cost to close = $1,440.00 (±$5)", () => expect(Math.abs(c.buyback - 1440)).toBeLessThanOrEqual(5));
+  it("net on call = -$385.03 (±$5)", () => expect(Math.abs(c.kept - -385.03)).toBeLessThanOrEqual(5));
+  it("net cost basis = $2,413.02", () => expect(c.basis).toBeCloseTo(2413.02, 1));
+  it("max profit = $67,586.98", () => expect(c.maxProfit).toBeCloseTo(67586.98, 1));
+  it("if closed now ≤ max profit when ITM (≈ +$67,568)", () => {
+    expect(c.close).toBeLessThanOrEqual(c.maxProfit);
+    expect(c.close).toBeCloseTo(67567.97, 0);
+  });
+  it("breakeven buy-back = $10.54", () => expect(c.breakevenBuyback).toBeCloseTo(10.54, 2));
+  it("likely called ≈ 100% (ITM at expiry)", () => {
+    const s = stoplight({ liveStock: META.liveStock, strike: META.strike, daysToExpiry: META.daysToExpiry, iv: META.iv, breakeven: c.breakeven });
+    expect(s.key).toBe("r");
+    expect(Math.round(s.delta * 100)).toBeGreaterThanOrEqual(99);
+  });
+
+  it("floors a stale sub-intrinsic quote to intrinsic and flags it", () => {
+    const stale = positionCalcs({ ...META, liveCall: 10.75 }); // the frozen quote
+    expect(stale.callFloored).toBe(true);
+    expect(stale.effLiveCall).toBeCloseTo(14.21, 2); // 714.21 − 700
+    expect(stale.buyback).toBeGreaterThanOrEqual(1421);
+  });
+
+  it("OTM at expiry: no floor, likely called below 50%", () => {
+    const otm = positionCalcs({ ...META, liveStock: 690, liveCall: 0.02 });
+    expect(otm.intrinsic).toBe(0);
+    expect(otm.callFloored).toBe(false);
+    const s = stoplight({ liveStock: 690, strike: 700, daysToExpiry: 0, iv: META.iv, breakeven: otm.breakeven });
+    expect(s.delta).toBeLessThan(0.5);
+  });
+
+  it("subtracts a buy-back fee from net on call", () => {
+    const withFee = positionCalcs(META, { fee: 5 });
+    expect(withFee.kept).toBeCloseTo(c.kept - 5, 2);
+  });
+});
+
+describe("option price ticks", () => {
+  it("META-style rule: $0.05 at/above $3, $0.01 below", () => {
+    expect(priceTick(14.40)).toBe(0.05);
+    expect(priceTick(2.5)).toBe(0.01);
+  });
+  it("penny-pilot rule: $0.01 everywhere", () => {
+    expect(priceTick(14.40, { boundary: Infinity, under: 0.01, over: 0.05 })).toBe(0.01);
+  });
+  it("rounds a suggested limit to the valid tick", () => {
+    expect(roundToTick(10.5497)).toBeCloseTo(10.55, 2);
+    expect(roundToTick(10.52)).toBeCloseTo(10.50, 2);
   });
 });
 

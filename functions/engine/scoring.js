@@ -14,6 +14,7 @@ const DEFAULT_CONFIG = {
   maxDTE: 60,
   minStrikeRatio: 0.95, // Strike must be >= 95% of stock price (ATM or near-ATM)
   maxStrikeRatio: 1.20, // Strike must be <= 120% of stock price (not deep OTM)
+  limit: 20,            // Max recommendations returned (top N by composite score)
   weights: {
     yield: 0.30,
     annualized: 0.20,
@@ -79,9 +80,9 @@ function scoreCoveredCalls(chain, config = {}) {
     );
   }
 
-  // ── Step 4: Sort by composite score descending, take top 20 ──
+  // ── Step 4: Sort by composite score descending, take top N (cfg.limit) ──
   scored.sort((a, b) => b.compositeScore - a.compositeScore);
-  const top = scored.slice(0, 20);
+  const top = scored.slice(0, cfg.limit || 20);
 
   // ── Step 5: Map to output shape ──
   const recommendations = top.map((c) => ({

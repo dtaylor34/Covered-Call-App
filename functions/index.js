@@ -115,10 +115,25 @@ exports.getOptionsChain = onCall({ cors: true }, async (request) => {
  * Input:  { symbol: "AAPL" }
  * Output: CoveredCallScore shape (see DATA_LAYER.md Section 2.3)
  */
+// Strike-range presets (as % of stock price) selectable from the dashboard. Each
+// also raises the result cap so the wider bands aren't truncated. Omitted/unknown
+// → null → the scoring engine's defaults (95–120%, top 20), preserving behavior
+// for other callers (watchlist, saved views).
+const STRIKE_RANGES = {
+  n5:  { minStrikeRatio: 0.95, maxStrikeRatio: 1.05, limit: 60 },
+  n10: { minStrikeRatio: 0.90, maxStrikeRatio: 1.10, limit: 100 },
+  n15: { minStrikeRatio: 0.85, maxStrikeRatio: 1.15, limit: 150 },
+  n20: { minStrikeRatio: 0.80, maxStrikeRatio: 1.20, limit: 200 },
+  n30: { minStrikeRatio: 0.70, maxStrikeRatio: 1.30, limit: 300 },
+  all: { minStrikeRatio: 0,    maxStrikeRatio: 100,  limit: 1000 },
+};
+
 exports.getCoveredCalls = onCall({ cors: true, timeoutSeconds: 60 }, async (request) => {
   requireAuth(request);
   const symbol = validateSymbol(request.data.symbol);
-  const cacheKey = `scores_${symbol}`;
+  const range = typeof request.data?.range === "string" ? request.data.range : null;
+  const rangeCfg = (range && STRIKE_RANGES[range]) || null;
+  const cacheKey = `scores_${symbol}${rangeCfg ? "_" + range : ""}`;
 
   // ── Market hours check (US Eastern) ──
   // NYSE/NASDAQ: Mon–Fri 9:30am–4:00pm ET
@@ -147,7 +162,7 @@ exports.getCoveredCalls = onCall({ cors: true, timeoutSeconds: 60 }, async (requ
 
   try {
     const chain = await getFullChain(symbol, 4);
-    const scores = scoreCoveredCalls(chain);
+    const scores = scoreCoveredCalls(chain, rangeCfg || {});
 
     // Only cache if we got real results — don't cache empty after-hours responses
     if ((scores.recommendations?.length || 0) > 0) {

@@ -105,11 +105,16 @@ export default function WorkingPositionChart({ symbol, strike, breakeven, curren
   const RX = showPrem ? 700 : VBW - 12; // right plot edge (leave room for premium axis)
   const premMax = showPrem ? Math.max(...premCurve.map((p) => p.v), Number(entryCall) || 0, Number(gtc) || 0) * 1.12 || 1 : 1;
 
-  const overlays = [strike, breakeven, entryStock, currentPrice, gtcLevel].map(Number).filter((v) => Number.isFinite(v) && v > 0);
+  // Fit the y-axis to the visible price range plus strike and entry — NOT the
+  // stock breakeven. For a deeply appreciated stock the breakeven sits far below
+  // the price (e.g. $24.13 under a $714 stock) and dragged the axis down to −$36,
+  // flattening the price line. The breakeven still draws, but only when it falls
+  // inside the fitted range (see below). A stock price can't be negative, so clamp.
+  const overlays = [strike, entryStock, currentPrice, gtcLevel].map(Number).filter((v) => Number.isFinite(v) && v > 0);
   const prices = pts.map((p) => p.c).concat(overlays);
   let lo = Math.min(...prices), hi = Math.max(...prices);
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
-  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const pad = (hi - lo) * 0.08 || 1; lo = Math.max(0, lo - pad); hi += pad;
 
   const xT = (t) => PL + ((t - tMin) / ((tMax - tMin) || 1)) * (RX - PL);
   const yP = (v) => { const r = PB - ((v - lo) / ((hi - lo) || 1)) * (PB - PT); return Number.isFinite(r) ? r : PB; };
@@ -241,7 +246,7 @@ export default function WorkingPositionChart({ symbol, strike, breakeven, curren
                 <text x={PL + 4} y={yP(gtcLevel) - 4} textAnchor="start" fontSize="10" fontFamily={font} fill={T.success} fontWeight="700">Buy-back {money(gtc)} ≈ stock {money(gtcLevel)} (est.)</text>
               </>
             )}
-            {Number(breakeven) > 0 && (
+            {Number(breakeven) > 0 && breakeven >= lo && breakeven <= hi && (
               <>
                 <line x1={PL} y1={yP(breakeven)} x2={RX} y2={yP(breakeven)} stroke={amber} strokeWidth="1.25" strokeDasharray="5 4" />
                 <text x={RX - 4} y={yP(breakeven) + 12} textAnchor="end" fontSize="10" fontFamily={font} fill={amber} fontWeight="700">Breakeven {money(breakeven)}</text>

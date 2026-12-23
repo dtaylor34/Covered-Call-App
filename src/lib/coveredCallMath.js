@@ -66,27 +66,67 @@ export function ceilTo(x, step) {
   return Math.ceil(x / step - 1e-9) * step;
 }
 
+// ── Option price ticks ──────────────────────────────────────────────────────
+// Suggested buy-back/limit prices must land on a strike's VALID tick or the
+// broker rejects them. Most equity options (e.g. META) trade in $0.05 at/above
+// $3 and $0.01 below $3; some (penny-pilot names) trade in $0.01 at every price.
+// Store the rule per underlying — { boundary, under, over } — and default to the
+// common $3 rule when a symbol has none.
+export const DEFAULT_TICK_RULE = { boundary: 3, under: 0.01, over: 0.05 };
+
+/** Valid price increment for an option trading at `price` under `rule`. */
+export function priceTick(price, rule = DEFAULT_TICK_RULE) {
+  const { boundary = 3, under = 0.01, over = 0.05 } = rule || {};
+  return (Number(price) || 0) >= boundary ? over : under;
+}
+
+/** Round `price` to the nearest valid tick (number = fixed tick, object = rule). */
+export function roundToTick(price, rule = DEFAULT_TICK_RULE) {
+  const tick = typeof rule === "number" ? rule : priceTick(price, rule);
+  if (!(tick > 0)) return price;
+  return Number((Math.round(price / tick) * tick).toFixed(4));
+}
+
 // ── Per-position P&L ──────────────────────────────────────────────────────────
 
 /**
  * Core covered-call numbers for one position.
  * @param {object} p { contracts, fillStock, fillCall, strike, liveStock, liveCall }
+ * @param {object} [opts] { fee } — total buy-back fee in dollars (commission ≈ $0,
+ *   regulatory fees are cents). Defaults to 0.
  * @returns {object} dollar figures + breakeven/maxProfit/health
  */
-export function positionCalcs(p) {
+export function positionCalcs(p, opts = {}) {
   const contracts = p.contracts || 1;
   const shares = contracts * 100;
   const { fillStock, fillCall, strike: K, liveStock, liveCall } = p;
+  const fee = Math.max(0, Number(opts.fee) || 0);
 
   const shareCost = fillStock * shares;
   const premium = fillCall * shares;
-  const buyback = liveCall * shares;
-  const kept = premium - buyback;
+  // A short call can NEVER be worth less than its intrinsic value (stock − strike).
+  // A quote below that floor is stale/thin — clamp it so the buy-back/kept numbers
+  // don't understate the cost to close (this is the $10.75-vs-$14.40 bug: $10.75
+  // was below the $14.21 intrinsic at $714.21/700). Flag it so the UI can warn.
+  const intrinsic = Math.max(0, (Number(liveStock) || 0) - K);
+  const effLiveCall = Math.max(Number(liveCall) || 0, intrinsic);
+  const callFloored = Number(liveCall) >= 0 && Number(liveCall) < intrinsic - 1e-9;
+  const itm = Number(liveStock) >= K;
+
+  const buyback = effLiveCall * shares;               // cost to close now (live mark)
+  const kept = premium - buyback - fee;               // net on call if bought back
   const marketValue = liveStock * shares;
   const stockPL = marketValue - shareCost;
-  const close = stockPL + kept;                       // P&L if closed now
-  const breakeven = fillStock - fillCall;
   const maxProfit = (K - fillStock) * shares + premium;
+  // If closed now = shares' gain/loss + net on call. Once in the money the upside
+  // is capped: the shares can't be worth more than the strike (above it the short
+  // call offsets dollar-for-dollar), so this can never exceed Max Profit.
+  const closeRaw = stockPL + kept;
+  const close = itm ? Math.min(closeRaw, maxProfit) : closeRaw;
+  const breakeven = fillStock - fillCall;             // stock breakeven (per share)
+  // Buy-back breakeven: the per-share price at/under which closing the call still
+  // keeps ≥ $0 of premium — (premium received − fee) / shares, floored to the cent.
+  const breakevenBuyback = shares > 0 ? Math.floor(((premium - fee) / shares) * 100) / 100 : 0;
   const health = shareCost ? (marketValue + premium - buyback) / shareCost : 0;
   const basis = shareCost - premium;                  // "money in the trade"
   // Stock-leg metrics (breakeven/maxProfit/health/basis/stockPL/close) are only
@@ -94,7 +134,7 @@ export function positionCalcs(p) {
   // (e.g. a call imported/entered without the stock leg) makes them nonsense.
   const hasCostBasis = Number(fillStock) > 0 && fillStock > fillCall;
 
-  return { contracts, shares, shareCost, premium, buyback, kept, marketValue, stockPL, close, breakeven, maxProfit, health, basis, hasCostBasis };
+  return { contracts, shares, shareCost, premium, buyback, kept, marketValue, stockPL, close, breakeven, breakevenBuyback, maxProfit, health, basis, hasCostBasis, fee, intrinsic, effLiveCall, callFloored, itm };
 }
 
 // ── Stoplight ─────────────────────────────────────────────────────────────────
@@ -107,7 +147,12 @@ export function positionCalcs(p) {
  * @returns {{ key:'g'|'y'|'r', label:string, delta:number }}
  */
 export function stoplight({ liveStock, strike, daysToExpiry, iv, breakeven }) {
-  const delta = callDelta(liveStock, strike, Math.max(1, Math.round(daysToExpiry || 1)), iv);
+  // Use the REAL days left (allow 0) so an ITM call on expiration day reads ~100%,
+  // not the ~94% a forced one-day floor produced. callDelta collapses to pure
+  // moneyness (1 if ITM, else 0) at/under expiry.
+  const dte = Math.max(0, Number(daysToExpiry) || 0);
+  const delta = dte < 0.5 ? (liveStock >= strike ? 1 : callDelta(liveStock, strike, Math.max(dte, 1e-4), iv))
+                          : callDelta(liveStock, strike, dte, iv);
   let key, label;
   if (liveStock >= strike || delta >= 0.6) { key = 'r'; label = 'Likely called'; }
   else if (delta >= 0.35 || liveStock < breakeven) { key = 'y'; label = liveStock < breakeven ? 'Watch · below BE' : 'Watch · near strike'; }

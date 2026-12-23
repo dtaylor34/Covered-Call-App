@@ -360,3 +360,44 @@ export function parseSchwabGtcOrders(orders) {
   }
   return byKey;
 }
+
+/**
+ * Resting (working) SINGLE-leg option orders of ANY instruction — the broker's
+ * authoritative "what order is live on this option" view for the Options tab.
+ * Captures sells (to open/close) and buys so a row can show e.g.
+ * "WORKING GTC sell 2 @ $7.20". Multi-leg orders are skipped (strategies differ).
+ * @returns {object} map "SYM|CALL|strike|expiry" ->
+ *   { price, qty, instruction, side, tif, status, placedMs }
+ */
+export function parseSchwabOptionOrders(orders) {
+  const list = Array.isArray(orders) ? orders : (orders?.orders || []);
+  const byKey = {};
+  for (const o of list) {
+    const status = String(o.status || "").toUpperCase();
+    if (status && !ACTIVE_ORDER_STATUS.includes(status)) continue; // only live/resting orders
+    const legs = o.orderLegCollection || [];
+    if (legs.length !== 1) continue;                                // single-leg only
+    const price = Number(o.price);
+    const t = o.enteredTime || o.closeTime;
+    const placedMs = t ? new Date(t).getTime() : null;
+    const dur = String(o.duration || "").toUpperCase();             // GOOD_TILL_CANCEL / DAY
+    const leg = legs[0];
+    const inst = leg.instrument || {};
+    const occ = parseOccSymbol(inst.symbol) || {};
+    const putCall = inst.putCall || occ.putCall;
+    if (putCall !== "CALL" && putCall !== "PUT") continue;
+    const sym = (inst.underlyingSymbol || occ.underlying || "").toUpperCase();
+    if (!(sym && occ.strike != null && occ.expiry)) continue;
+    const instruction = String(leg.instruction || "").toUpperCase(); // SELL_TO_CLOSE, etc.
+    byKey[`${sym}|${putCall}|${occ.strike}|${occ.expiry}`] = {
+      price: price >= 0 ? price : null,
+      qty: Math.abs(Number(leg.quantity) || 0),
+      instruction,
+      side: instruction.startsWith("SELL") ? "SELL" : "BUY",
+      tif: dur.includes("CANCEL") ? "GTC" : dur.includes("DAY") ? "DAY" : (dur || ""),
+      status: status || "WORKING",
+      placedMs,
+    };
+  }
+  return byKey;
+}
