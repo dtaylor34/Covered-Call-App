@@ -40,10 +40,10 @@ const PALETTES = {
     proDim: "rgba(129,140,248,0.12)",
     warn: "#f59e0b",
     warnDim: "rgba(245,158,11,0.12)",
-    danger: "#ef4444",
-    dangerDim: "rgba(239,68,68,0.2)",
-    success: "#10b981",
-    successDim: "rgba(16,185,129,0.2)",
+    danger: "#fca5a5",                       // red-300 — brighter red for dark bg
+    dangerDim: "rgba(252,165,165,0.2)",
+    success: "#6ee7b7",                      // emerald-300 — brighter green for dark bg
+    successDim: "rgba(110,231,183,0.2)",
     slack: "#4A154B",
     slackDim: "rgba(74,21,75,0.15)",
     owner: "#f59e0b",
