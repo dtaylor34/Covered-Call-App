@@ -19,7 +19,8 @@ import { useLivePortfolio } from "../../hooks/useLivePortfolio";
 import { useOptionLive } from "../../hooks/useOptionLive";
 import { useBrokerConnection } from "../../hooks/useBrokerConnection";
 import { positionCalcs } from "../../lib/coveredCallMath";
-import { optionCalcs, closedOptionPnL, optType } from "../../lib/optionsMath";
+import { optionCalcs, closedOptionPnL, optType, isLong } from "../../lib/optionsMath";
+import { groupIntoStrategies } from "../../lib/optionStrategies";
 
 const DAY = 86400000;
 const now = Date.now();
@@ -35,6 +36,9 @@ const heldDays = (openedMs, closedMs) => { if (!openedMs) return null; return Ma
 // years), falling back to the close/open date when there's no expiry.
 const yearOf = (expiry, openedMs, closedMs) => { const ms = expMs(expiry) || closedMs || openedMs; return ms ? new Date(ms).getFullYear() : null; };
 const easeIO = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+const titleCase = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
+// Human trade "type" for a single-leg option: Buy/Sell + Put/Call.
+const legType = (x) => `${isLong(x) ? "Buy" : "Sell"} ${optType(x) === "PUT" ? "Put" : "Call"}`;
 
 // Catmull-Rom → cubic bezier smoothing of [x,y] points.
 function smoothPath(pts) {
@@ -57,7 +61,7 @@ function smoothPath(pts) {
 function pack(o) {
   const pc = (p, b) => clamp(b ? (p / b) * 100 : 0, -100, 100);
   return {
-    id: o.id, kind: o.kind, sym: o.sym, label: o.label, status: o.status, value: o.value,
+    id: o.id, kind: o.kind, sym: o.sym, label: o.label, status: o.status, value: o.value, type: o.type,
     days: o.days, dte: o.dte, acct: o.acct, year: o.year, hasStock: o.hasStock,
     comp: {
       // `value` is per-metric so a node's size/label matches the selected Data view
@@ -74,7 +78,7 @@ function ccOpenTrade(p, live) {
   const c = positionCalcs(m);
   const has = c.hasCostBasis;
   return pack({
-    id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open",
+    id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open", type: "Covered Call",
     value: Math.abs(c.marketValue) || Math.abs(c.premium) || 1, valPremium: Math.abs(c.premium) || 1, valStock: Math.abs(c.marketValue) || 1,
     days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null),
     allPnl: has ? c.close : c.kept, allBase: has ? Math.abs(c.shareCost) : Math.abs(c.premium),
@@ -90,7 +94,7 @@ function ccClosedTrade(r, i) {
   const stockPnl = called ? (Number(r.stockGain) || 0) : 0;
   const stockBase = Math.abs((Number(r.fillStock) || 0) * shares) || 1;
   return pack({
-    id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed",
+    id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed", type: "Covered Call",
     value: (called ? stockBase : 0) || Math.abs(premium) || 1, valPremium: Math.abs(premium) || 1, valStock: stockBase,
     days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
     allPnl: premPnl + stockPnl, allBase: called ? stockBase : Math.abs(premium),
@@ -98,12 +102,12 @@ function ccClosedTrade(r, i) {
     stockPnl, stockBase, hasStock: called,
   });
 }
-function optOpenTrade(p, live) {
+function optOpenTrade(p, live, groupType) {
   const m = { ...p, ...(live[p.id] || {}) };
   const c = optionCalcs(m);
   const t = optType(p) === "PUT" ? "P" : "C";
   return pack({
-    id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open",
+    id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open", type: groupType || legType(p),
     value: Math.abs(c.value) || Math.abs(c.cost) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null),
     allPnl: c.pl, allBase: Math.abs(c.cost) || 1, premPnl: c.pl, premBase: Math.abs(c.cost) || 1,
     stockPnl: 0, stockBase: 0, hasStock: false,
@@ -115,7 +119,7 @@ function optClosedTrade(r, i) {
   const t = String(r.type || "CALL").toUpperCase() === "PUT" ? "P" : "C";
   const pl = c.pl || 0;
   return pack({
-    id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed",
+    id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", type: legType(r),
     value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
     allPnl: pl, allBase: base, premPnl: pl, premBase: base, stockPnl: 0, stockBase: 0, hasStock: false,
   });
@@ -450,10 +454,14 @@ export default function ChartsView() {
   const { accounts: brokerAccts } = useBrokerConnection();
 
   const trades = useMemo(() => {
+    // Combined multi-leg option positions get their strategy name (Iron condor,
+    // Call vertical, …); single legs fall back to Buy/Sell Put/Call.
+    const gmap = {};
+    try { for (const g of groupIntoStrategies(optPos || [])) { if (g.multiLeg) for (const l of g.legs) gmap[l.id] = titleCase(g.strategy); } } catch { /* ignore */ }
     const out = [];
     (ccPos || []).forEach((p) => out.push(ccOpenTrade(p, ccLive || {})));
     (ccClosed || []).forEach((r, i) => out.push(ccClosedTrade(r, i)));
-    (optPos || []).forEach((p) => out.push(optOpenTrade(p, optLive || {})));
+    (optPos || []).forEach((p) => out.push(optOpenTrade(p, optLive || {}, gmap[p.id])));
     (optClosed || []).forEach((r, i) => out.push(optClosedTrade(r, i)));
     return out.filter((t) => t.sym && Number.isFinite(t.pnl));
   }, [ccPos, ccClosed, optPos, optClosed, ccLive, optLive]);
@@ -467,6 +475,8 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
   const [view, setView] = useState(initial?.view ?? "network");
   const [acctF, setAcctF] = useState(initial?.acct ?? "all");  // all | <acct tag>
   const [activityF, setActivityF] = useState(initial?.activity ?? "all");  // all | working | closed
+  const [typeF, setTypeF] = useState(initial?.type ?? "all");  // all | <trade type, e.g. "Covered Call" | "Iron Condor">
+
   const [yearF, setYearF] = useState(initial?.year ?? "all");  // all | <year>
   const [dataF, setDataF] = useState(initial?.data ?? "all");  // all (premium+stock) | premium | stock
   const [profitF, setProfitF] = useState(initial?.profit ?? "all");  // all | profit | loss
@@ -475,6 +485,7 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
   // Filter option lists come from ALL trades (so they don't vanish while filtering).
   const accounts = useMemo(() => [...new Set(trades.map((t) => t.acct).filter(Boolean))].sort(), [trades]);
   const years = useMemo(() => [...new Set(trades.map((t) => t.year).filter(Boolean))].sort((a, b) => b - a), [trades]);
+  const types = useMemo(() => [...new Set(trades.map((t) => t.type).filter(Boolean))].sort(), [trades]);
 
   const shown = useMemo(() => trades
     .filter((t) => {
@@ -482,6 +493,7 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
       if (activityF === "working" && t.status !== "open") return false;
       if (activityF === "closed" && t.status !== "closed") return false;
       if (acctF !== "all" && t.acct !== acctF) return false;
+      if (typeF !== "all" && t.type !== typeF) return false;
       if (dataF === "stock" && !t.hasStock) return false;  // only trades with a stock leg
       return true;
     })
@@ -490,7 +502,7 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
     .map((t) => (dataF === "all" ? t : { ...t, pnl: t.comp[dataF].pnl, pnlPct: t.comp[dataF].pct, value: t.comp[dataF].value }))
     // Profit/loss filter keys off the resolved (metric-selected) P&L.
     .filter((t) => (profitF === "profit" ? t.pnl > 0 : profitF === "loss" ? t.pnl < 0 : true)),
-  [trades, acctF, activityF, yearF, dataF, profitF]);
+  [trades, acctF, activityF, typeF, yearF, dataF, profitF]);
 
   const stats = useMemo(() => {
     const net = shown.reduce((a, t) => a + t.pnl, 0);
@@ -505,6 +517,7 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
 
   const acctOpts = [{ id: "all", label: "All" }, ...accounts.map((a) => ({ id: a, label: acctLabel(a) }))];
   const activityOpts = [{ id: "all", label: "All" }, { id: "working", label: "Working" }, { id: "closed", label: "Closed" }];
+  const typeOpts = [{ id: "all", label: "All" }, ...types.map((ty) => ({ id: ty, label: ty }))];
   const yearOpts = [{ id: "all", label: "All" }, ...years.map((y) => ({ id: String(y), label: String(y) }))];
   const dataOpts = [{ id: "all", label: "All" }, { id: "premium", label: "Premium" }, { id: "stock", label: "Stock" }];
   const profitOpts = [{ id: "all", label: "All" }, { id: "profit", label: "Profit" }, { id: "loss", label: "Loss" }];
@@ -535,11 +548,12 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", padding: "10px 12px", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12 }}>
           <Dropdown T={T} label="ACCOUNT" value={acctF} options={acctOpts} onChange={setAcctF} />
           <Dropdown T={T} label="ACTIVITY" value={activityF} options={activityOpts} onChange={setActivityF} />
+          <Dropdown T={T} label="TYPE" value={typeF} options={typeOpts} onChange={setTypeF} />
           <Dropdown T={T} label="YEAR" value={yearF} options={yearOpts} onChange={setYearF} />
           <Dropdown T={T} label="DATA" value={dataF} options={dataOpts} onChange={setDataF} />
           <Dropdown T={T} label="PROFIT" value={profitF} options={profitOpts} onChange={setProfitF} />
-          {(acctF !== "all" || activityF !== "all" || yearF !== "all" || dataF !== "all" || profitF !== "all") && (
-            <button onClick={() => { setAcctF("all"); setActivityF("all"); setYearF("all"); setDataF("all"); setProfitF("all"); }} style={{ padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>Clear</button>
+          {(acctF !== "all" || activityF !== "all" || typeF !== "all" || yearF !== "all" || dataF !== "all" || profitF !== "all") && (
+            <button onClick={() => { setAcctF("all"); setActivityF("all"); setTypeF("all"); setYearF("all"); setDataF("all"); setProfitF("all"); }} style={{ padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>Clear</button>
           )}
           <span style={{ marginLeft: "auto", color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>{shown.length} of {trades.length} trades</span>
         </div>
