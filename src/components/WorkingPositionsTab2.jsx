@@ -335,7 +335,16 @@ function TradeDetails({ T, r, desk, isMobile, lots, onUpdateLive, onClose }) {
   const [bb, setBb] = useState(String((c.effLiveCall > 0 ? c.effLiveCall : (p.gtc ?? 0.1)).toFixed(2)));
   const itm = c.itm;
   const isExpDay = dte === 0;
+  const n = c.contracts;
   const contract = `${p.sym} · $${p.strike} call · ${expFmt(p.expiry)} (${dte ?? "—"} days)`;
+  // Plain-English "how you got into this position" line (from real position data).
+  const openedTxt = Number.isFinite(p.openedAtMs)
+    ? `opened ${new Date(p.openedAtMs).toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" })} (held ${Math.max(0, Math.round((Date.now() - p.openedAtMs) / 86400000))} days)`
+    : "entry date not set";
+  const story = `${p.sym} · ${n} Covered Call${n === 1 ? "" : "s"} ${openedTxt}`
+    + (c.hasCostBasis ? ` · ${c.shares} shares bought at ${money(p.fillStock)} each` : "")
+    + ` · ${n} call${n === 1 ? "" : "s"} sold at ${money(p.fillCall)}/share`
+    + ` · Call now: ${(Number(p.liveCall) > 0 || c.effLiveCall > 0) ? money(c.effLiveCall) : "—"}`;
 
   const panel = { borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface };
   const lbl = { color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontMono };
@@ -360,6 +369,8 @@ function TradeDetails({ T, r, desk, isMobile, lots, onUpdateLive, onClose }) {
       <div style={{ display: "grid", gap: 3, gridTemplateColumns: desk ? "minmax(0,1fr) auto" : "1fr" }}>
         <h3 style={{ margin: 0, color: T.text, fontFamily: T.fontDisplay, fontSize: 18, fontWeight: 700 }}>Trade details</h3>
         <p style={{ margin: 0, color: T.textDim, fontSize: 12, justifySelf: desk ? "end" : "start" }}>{contract}</p>
+        {/* How you got into this position */}
+        <p style={{ margin: 0, gridColumn: desk ? "1 / -1" : "auto", color: T.textMuted, fontSize: 13, lineHeight: 1.5 }}>{story}</p>
       </div>
 
       {/* Expiration-day / assignment framing */}
