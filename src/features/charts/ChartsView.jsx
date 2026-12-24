@@ -40,14 +40,30 @@ const easeIO = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 const titleCase = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
 // Human trade "type" for a single-leg option: Buy/Sell + Put/Call.
 const legType = (x) => `${isLong(x) ? "Buy" : "Sell"} ${optType(x) === "PUT" ? "Put" : "Call"}`;
-// % change of a trade's VALUE vs its entry, given an underlying close at time t.
-// cc: value tracks the stock. opt: model the option price from the underlying.
-function valuePct(lv, close, t) {
-  if (!lv || !(lv.entryPx > 0) || !(close > 0)) return null;
-  if (lv.kind === "cc") return (close / lv.entryPx - 1) * 100;
+// A trade's P&L % (vs cost) at a given underlying close/time — NOT the stock's
+// price change. For a covered call this models the if-closed-now result (stock
+// gain minus the cost to buy the short call back), so a deep-ITM call reads as a
+// loss on the premium leg. `metric` follows the Data filter (all/premium/stock).
+function valuePctMetric(lv, close, t, metric) {
+  if (!lv || !(close > 0)) return null;
   const days = Math.max(0, (lv.expiryMs - t) / DAY);
-  const v = lv.type === "PUT" ? putVal(close, lv.strike, days, lv.iv) : callVal(close, lv.strike, days, lv.iv);
-  return (v / lv.entryPx - 1) * 100;
+  if (lv.kind === "cc") {
+    const shareCost = lv.fillStock * lv.shares;
+    if (!(shareCost > 0) && metric !== "premium") return null;
+    const stockPL = (close - lv.fillStock) * lv.shares;
+    const premium = lv.fillCall * lv.shares;
+    const buyback = callVal(close, lv.strike, days, lv.iv) * lv.shares;
+    const kept = premium - buyback;
+    if (metric === "premium") return premium ? (kept / premium) * 100 : 0;
+    if (metric === "stock") return shareCost ? (stockPL / shareCost) * 100 : 0;
+    return shareCost ? ((stockPL + kept) / shareCost) * 100 : 0;
+  }
+  // option: direction-aware P&L on the modeled option value vs cost
+  const cost = lv.fill * lv.mult * lv.contracts;
+  if (!(cost > 0)) return null;
+  const v = (lv.type === "PUT" ? putVal(close, lv.strike, days, lv.iv) : callVal(close, lv.strike, days, lv.iv)) * lv.mult * lv.contracts;
+  const pnl = lv.long ? v - cost : cost - v;
+  return (pnl / cost) * 100;
 }
 
 // Catmull-Rom → cubic bezier smoothing of [x,y] points.
@@ -96,7 +112,7 @@ function ccOpenTrade(p, live) {
     premPnl: c.kept, premBase: Math.abs(c.premium),
     stockPnl: has ? c.stockPL : 0, stockBase: Math.abs(c.shareCost), hasStock: has,
     openedMs: p.openedAtMs || null, closedMs: null,
-    lv: { kind: "cc", entryPx: Number(m.fillStock) || 0, curPx: Number(m.liveStock) || Number(m.fillStock) || 0 },
+    lv: { kind: "cc", shares: c.shares, fillStock: Number(m.fillStock) || 0, fillCall: Number(m.fillCall) || 0, strike: Number(p.strike) || 0, iv: (Number(p.iv) || 25) / 100, expiryMs: expMs(p.expiry) || now, itm: c.itm, buyback: c.buyback, premium: c.premium },
   });
 }
 function ccClosedTrade(r, i) {
@@ -114,7 +130,7 @@ function ccClosedTrade(r, i) {
     premPnl, premBase: Math.abs(premium),
     stockPnl, stockBase, hasStock: called,
     openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null,
-    lv: { kind: "cc", entryPx: Number(r.fillStock) || 0, curPx: Number(r.exitStock) || Number(r.fillStock) || 0 },
+    lv: { kind: "cc", shares, fillStock: Number(r.fillStock) || 0, fillCall: Number(r.fillCall) || 0, strike: Number(r.strike) || 0, iv: (Number(r.iv) || 25) / 100, expiryMs: expMs(r.expiry) || now, itm: called, buyback: (Number(r.buyback) || 0) * shares, premium },
   });
 }
 function optOpenTrade(p, live, groupType) {
@@ -127,7 +143,7 @@ function optOpenTrade(p, live, groupType) {
     allPnl: c.pl, allBase: Math.abs(c.cost) || 1, premPnl: c.pl, premBase: Math.abs(c.cost) || 1,
     stockPnl: 0, stockBase: 0, hasStock: false,
     openedMs: p.openedAtMs || null, closedMs: null,
-    lv: { kind: "opt", entryPx: Number(m.fillPrice) || 0, curPx: m.livePrice != null && m.livePrice !== "" ? Number(m.livePrice) : Number(m.fillPrice) || 0, strike: Number(p.strike) || 0, iv: (Number(p.iv) || 25) / 100, type: optType(p), expiryMs: expMs(p.expiry) || now },
+    lv: { kind: "opt", fill: Number(m.fillPrice) || 0, mult: Number(p.multiplier) || 100, contracts: Number(p.contracts) || 1, long: isLong(p), strike: Number(p.strike) || 0, iv: (Number(p.iv) || 25) / 100, type: optType(p), expiryMs: expMs(p.expiry) || now },
   });
 }
 function optClosedTrade(r, i) {
@@ -140,7 +156,7 @@ function optClosedTrade(r, i) {
     value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
     allPnl: pl, allBase: base, premPnl: pl, premBase: base, stockPnl: 0, stockBase: 0, hasStock: false,
     openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null,
-    lv: { kind: "opt", entryPx: Number(c.fill) || 0, curPx: Number(c.exit) || Number(c.fill) || 0, strike: Number(r.strike) || 0, iv: (Number(r.iv) || 25) / 100, type: String(r.type || "CALL").toUpperCase() === "PUT" ? "PUT" : "CALL", expiryMs: expMs(r.expiry) || now },
+    lv: { kind: "opt", fill: Number(c.fill) || 0, mult: Number(r.multiplier) || 100, contracts: r.contracts || 1, long: isLong(r), strike: Number(r.strike) || 0, iv: (Number(r.iv) || 25) / 100, type: String(r.type || "CALL").toUpperCase() === "PUT" ? "PUT" : "CALL", expiryMs: expMs(r.expiry) || now },
   });
 }
 
@@ -452,23 +468,24 @@ function LanesChart({ T, trades }) {
 // 4) LEVELS — per trade: purchase baseline, lifetime high, last-5-day range bar,
 //    and a green/red current-value dot (vs what you paid). All % vs entry value.
 // ════════════════════════════════════════════════════════════════════════════
-function levelsFor(t, hist) {
-  const lv = t.lv;
-  const currentPct = lv && lv.entryPx > 0 ? (lv.curPx / lv.entryPx - 1) * 100 : t.pnlPct;
+function levelsFor(t, hist, metric) {
+  // Current P&L% is the trade's resolved (Data-metric) P&L — same thing the dot
+  // color keys off, so green/red always matches whether you're actually up.
+  const currentPct = t.pnlPct;
   const start = t.openedMs || 0, end = t.closedMs || now;
   const pts = (hist[t.sym] || []).filter((p) => p.t >= start && p.t <= end && p.c > 0);
-  const series = pts.map((p) => valuePct(lv, p.c, p.t)).filter((v) => v != null);
+  const series = pts.map((p) => valuePctMetric(t.lv, p.c, p.t, metric)).filter((v) => v != null);
   series.push(currentPct);
   const highPct = Math.max(0, ...series);
   const lowPct = Math.min(0, ...series);
   const last5 = series.slice(-5);
   return { currentPct, highPct, lowPct, last5, hasHist: pts.length > 0 };
 }
-function LevelsChart({ T, trades, hist }) {
+function LevelsChart({ T, trades, hist, metric = "all" }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
   const W = w || 900;
-  const rows = useMemo(() => trades.map((t) => ({ t, ...levelsFor(t, hist) })).sort((a, b) => b.currentPct - a.currentPct), [trades, hist]);
+  const rows = useMemo(() => trades.map((t) => ({ t, ...levelsFor(t, hist, metric) })).sort((a, b) => b.currentPct - a.currentPct), [trades, hist, metric]);
   const axisMax = useMemo(() => clamp(Math.max(25, ...rows.map((r) => Math.max(Math.abs(r.highPct), Math.abs(r.lowPct), Math.abs(r.currentPct)))), 25, 400), [rows]);
   const laneW = clamp(W / Math.max(1, rows.length), 60, 150);
   const svgW = Math.max(W, rows.length * laneW);
@@ -500,22 +517,37 @@ function LevelsChart({ T, trades, hist }) {
               const hi = y(r.highPct), lo = y(r.lowPct), cur = y(r.currentPct);
               const l5 = r.last5.length ? r.last5 : [r.currentPct];
               const l5hi = y(Math.max(...l5)), l5lo = y(Math.min(...l5));
+              // ITM covered call: you must buy the call back (or be assigned). Show a
+              // green-outlined, red-filled marker at the purchase line and a solid red
+              // bar below = what it costs to buy it back (× premium received).
+              const lv = r.t.lv;
+              const itmCC = lv && lv.kind === "cc" && lv.itm;
+              const buybackPct = itmCC && lv.premium > 0 ? (lv.buyback / lv.premium) * 100 : 0;
+              const bbY = y(-clamp(buybackPct, 0, axisMax));
               return (
                 <g key={r.t.id} style={{ cursor: "pointer" }}
-                  onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: { ...r.t, pnl: r.t.pnl, pnlPct: r.currentPct } }); }}
+                  onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: r.t }); }}
                   onMouseLeave={() => setHover(null)}>
                   {i > 0 && <line x1={i * laneW} y1={padT - 6} x2={i * laneW} y2={H - padB + 8} stroke={T.border} strokeWidth="1" opacity="0.3" />}
                   {/* lifetime range (faint) */}
                   <line x1={cx} y1={hi} x2={cx} y2={lo} stroke={col} strokeWidth="2" opacity="0.22" />
-                  {/* last-5-day bar */}
-                  <rect x={cx - 7} y={Math.min(l5hi, l5lo)} width={14} height={Math.max(3, Math.abs(l5lo - l5hi))} rx={4} fill={col} opacity="0.3" />
                   {/* lifetime-high marker */}
                   <text x={cx} y={hi - 4} textAnchor="middle" fontSize="10" fill={T.success} fontFamily={T.fontMono}>▲</text>
-                  {/* entry tick at baseline */}
-                  <line x1={cx - 8} y1={yMid} x2={cx + 8} y2={yMid} stroke={T.textMuted} strokeWidth="2" />
-                  {/* current dot */}
-                  <circle cx={cx} cy={cur} r="6" fill={col} stroke={T.surface} strokeWidth="1.5" filter="url(#lvl-glow)" />
-                  <text x={cx} y={cur + (r.currentPct >= 0 ? -11 : 18)} textAnchor="middle" fontSize="10" fontWeight="700" fill={col} fontFamily={T.fontMono}>{pctTxt(r.currentPct)}</text>
+                  {itmCC ? (<>
+                    {/* solid red bar below the line = cost to buy it back */}
+                    <rect x={cx - 6} y={yMid} width={12} height={Math.max(3, bbY - yMid)} rx={5} fill={T.danger} opacity="0.92" filter="url(#lvl-glow)" />
+                    {/* buy-back marker at purchase line: green outline, red fill */}
+                    <circle cx={cx} cy={yMid} r="8" fill={T.danger} stroke={T.success} strokeWidth="3" filter="url(#lvl-glow)" />
+                    <text x={cx} y={bbY + 16} textAnchor="middle" fontSize="10" fontWeight="700" fill={T.danger} fontFamily={T.fontMono}>buy back {Math.round(buybackPct)}%</text>
+                  </>) : (<>
+                    {/* last-5-day range bar */}
+                    <rect x={cx - 7} y={Math.min(l5hi, l5lo)} width={14} height={Math.max(3, Math.abs(l5lo - l5hi))} rx={4} fill={col} opacity="0.3" />
+                    {/* entry tick at baseline */}
+                    <line x1={cx - 8} y1={yMid} x2={cx + 8} y2={yMid} stroke={T.textMuted} strokeWidth="2" />
+                    {/* current dot */}
+                    <circle cx={cx} cy={cur} r="6" fill={col} stroke={T.surface} strokeWidth="1.5" filter="url(#lvl-glow)" />
+                    <text x={cx} y={cur + (r.currentPct >= 0 ? -11 : 18)} textAnchor="middle" fontSize="10" fontWeight="700" fill={col} fontFamily={T.fontMono}>{pctTxt(r.currentPct)}</text>
+                  </>)}
                   <text x={cx} y={H - padB + 24} textAnchor="middle" fontSize="10" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{r.t.sym}</text>
                 </g>
               );
@@ -688,12 +720,12 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
           <NetworkChart T={T} trades={shown} stats={stats} />
           <FlowChart T={T} trades={shown} />
           <LanesChart T={T} trades={shown} />
-          <LevelsChart T={T} trades={shown} hist={hist} />
+          <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} />
         </div>
       ) : view === "network" ? <NetworkChart T={T} trades={shown} stats={stats} />
         : view === "flow" ? <FlowChart T={T} trades={shown} />
         : view === "lanes" ? <LanesChart T={T} trades={shown} />
-        : <LevelsChart T={T} trades={shown} hist={hist} />}
+        : <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} />}
     </div>
   );
 }
