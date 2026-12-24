@@ -465,7 +465,8 @@ export default function ChartsView() {
 // be rendered/verified with any trade array.
 export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial }) {
   const [view, setView] = useState(initial?.view ?? "network");
-  const [typeF, setTypeF] = useState(initial?.type ?? "all");  // all | working | closed | acct:<tag>
+  const [acctF, setAcctF] = useState(initial?.acct ?? "all");  // all | <acct tag>
+  const [activityF, setActivityF] = useState(initial?.activity ?? "all");  // all | working | closed
   const [yearF, setYearF] = useState(initial?.year ?? "all");  // all | <year>
   const [dataF, setDataF] = useState(initial?.data ?? "all");  // all (premium+stock) | premium | stock
   const [profitF, setProfitF] = useState(initial?.profit ?? "all");  // all | profit | loss
@@ -478,9 +479,9 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
   const shown = useMemo(() => trades
     .filter((t) => {
       if (yearF !== "all" && String(t.year) !== yearF) return false;
-      if (typeF === "working" && t.status !== "open") return false;
-      if (typeF === "closed" && t.status !== "closed") return false;
-      if (typeF.startsWith("acct:") && t.acct !== typeF.slice(5)) return false;
+      if (activityF === "working" && t.status !== "open") return false;
+      if (activityF === "closed" && t.status !== "closed") return false;
+      if (acctF !== "all" && t.acct !== acctF) return false;
       if (dataF === "stock" && !t.hasStock) return false;  // only trades with a stock leg
       return true;
     })
@@ -489,7 +490,7 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
     .map((t) => (dataF === "all" ? t : { ...t, pnl: t.comp[dataF].pnl, pnlPct: t.comp[dataF].pct, value: t.comp[dataF].value }))
     // Profit/loss filter keys off the resolved (metric-selected) P&L.
     .filter((t) => (profitF === "profit" ? t.pnl > 0 : profitF === "loss" ? t.pnl < 0 : true)),
-  [trades, typeF, yearF, dataF, profitF]);
+  [trades, acctF, activityF, yearF, dataF, profitF]);
 
   const stats = useMemo(() => {
     const net = shown.reduce((a, t) => a + t.pnl, 0);
@@ -502,7 +503,8 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
   const btn = (active) => ({ padding: isMobile ? "7px 12px" : "8px 16px", borderRadius: 8, border: `1px solid ${active ? T.accent : T.border}`, cursor: "pointer", background: active ? T.accent : "transparent", color: active ? "#0A0A0A" : T.textDim, fontFamily: T.fontMono, fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" });
   const fbtn = (active) => ({ padding: "5px 11px", borderRadius: 7, border: `1px solid ${active ? T.accent : T.border}`, cursor: "pointer", background: active ? T.accentDim : "transparent", color: active ? T.accent : T.textDim, fontFamily: T.fontMono, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" });
 
-  const typeOpts = [{ id: "all", label: "All" }, { id: "working", label: "Working" }, { id: "closed", label: "Closed" }, ...accounts.map((a) => ({ id: `acct:${a}`, label: acctLabel(a) }))];
+  const acctOpts = [{ id: "all", label: "All" }, ...accounts.map((a) => ({ id: a, label: acctLabel(a) }))];
+  const activityOpts = [{ id: "all", label: "All" }, { id: "working", label: "Working" }, { id: "closed", label: "Closed" }];
   const yearOpts = [{ id: "all", label: "All" }, ...years.map((y) => ({ id: String(y), label: String(y) }))];
   const dataOpts = [{ id: "all", label: "All" }, { id: "premium", label: "Premium" }, { id: "stock", label: "Stock" }];
   const profitOpts = [{ id: "all", label: "All" }, { id: "profit", label: "Profit" }, { id: "loss", label: "Loss" }];
@@ -531,12 +533,13 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
       {/* Filters: Type (All / Working / Closed / per-account) + Year — dropdowns */}
       {!loading && trades.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", padding: "10px 12px", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12 }}>
-          <Dropdown T={T} label="TYPE" value={typeF} options={typeOpts} onChange={setTypeF} />
+          <Dropdown T={T} label="ACCOUNT" value={acctF} options={acctOpts} onChange={setAcctF} />
+          <Dropdown T={T} label="ACTIVITY" value={activityF} options={activityOpts} onChange={setActivityF} />
           <Dropdown T={T} label="YEAR" value={yearF} options={yearOpts} onChange={setYearF} />
           <Dropdown T={T} label="DATA" value={dataF} options={dataOpts} onChange={setDataF} />
           <Dropdown T={T} label="PROFIT" value={profitF} options={profitOpts} onChange={setProfitF} />
-          {(typeF !== "all" || yearF !== "all" || dataF !== "all" || profitF !== "all") && (
-            <button onClick={() => { setTypeF("all"); setYearF("all"); setDataF("all"); setProfitF("all"); }} style={{ padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>Clear</button>
+          {(acctF !== "all" || activityF !== "all" || yearF !== "all" || dataF !== "all" || profitF !== "all") && (
+            <button onClick={() => { setAcctF("all"); setActivityF("all"); setYearF("all"); setDataF("all"); setProfitF("all"); }} style={{ padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>Clear</button>
           )}
           <span style={{ marginLeft: "auto", color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>{shown.length} of {trades.length} trades</span>
         </div>
