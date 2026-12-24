@@ -1,15 +1,17 @@
 // ─── src/features/charts/ChartsView.jsx ──────────────────────────────────────
 // "Charts" product — full-page trade visualizations over ALL trading positions
-// (covered calls + options, working + closed). Three views, ported in spirit from
-// the trading_charts_pack manifest and rebuilt on the app's real data + dark theme:
-//   • Network — force-ish cluster of every trade, grouped by symbol, sized by P&L
-//   • Flow    — holding-flow timeline (−100%…+100%) with dip detection
-//   • Lanes   — A–Z vertical performance lanes with lateral drift + momentum tags
-// Quick-switch sub-tabs pick one chart; "View all" stacks them on one page.
+// (covered calls + options, working + closed), rebuilt to match the trading_charts
+// prototype aesthetic (neon glow, curved traces, value/% bubbles, rich hover
+// cards) on the app's real data + dark theme:
+//   • Network — force cluster of every trade around a Market-Feed hub
+//   • Flow    — holding-flow timeline, traces fan from the 0% entry baseline
+//   • Lanes   — A–Z vertical lanes, curved trace baseline → current per symbol
+// Quick-switch sub-tabs pick one chart; "View all" stacks them.
 //
-// Pure React + inline SVG (no D3 / no chart deps). Hover cards are HTML overlays.
+// Pure React + inline SVG (no D3). Day-by-day history isn't stored per position,
+// so each trace is synthesized from entry (0%) → current P&L% over days held.
 
-import { useState, useMemo, useRef, useLayoutEffect, useEffect } from "react";
+import { useState, useMemo, useRef, useLayoutEffect } from "react";
 import { useTheme } from "../../contexts/ThemeContext";
 import { usePositions } from "../../hooks/usePositions";
 import { useOptionPositions } from "../../hooks/useOptionPositions";
@@ -18,13 +20,30 @@ import { useOptionLive } from "../../hooks/useOptionLive";
 import { positionCalcs } from "../../lib/coveredCallMath";
 import { optionCalcs, closedOptionPnL, optType } from "../../lib/optionsMath";
 
+const DAY = 86400000;
+const now = Date.now();
 // ── formatting ────────────────────────────────────────────────────────────────
-const money = (v) => (v < 0 ? "−$" : "$") + Math.round(Math.abs(v || 0)).toLocaleString("en-US");
 const signed = (v) => (Math.abs(v || 0) < 0.5 ? "$0" : (v > 0 ? "+" : "−") + "$" + Math.round(Math.abs(v)).toLocaleString("en-US"));
+const abbr = (v) => { const a = Math.abs(v || 0); const s = v < 0 ? "−$" : "$"; return a >= 1e6 ? `${s}${(a / 1e6).toFixed(1)}M` : a >= 1e3 ? `${s}${(a / 1e3).toFixed(1)}K` : `${s}${Math.round(a)}`; };
 const pctTxt = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%`;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const expMs = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(iso + "T00:00:00").getTime() : null);
-const dteOf = (iso) => { const ms = expMs(iso); return ms == null ? null : Math.round((ms - Date.now()) / 86400000); };
+const dteOf = (iso) => { const ms = expMs(iso); return ms == null ? null : Math.round((ms - now) / DAY); };
+const heldDays = (openedMs, closedMs) => { if (!openedMs) return null; return Math.max(1, Math.round(((closedMs || now) - openedMs) / DAY)); };
+const easeIO = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+// Catmull-Rom → cubic bezier smoothing of [x,y] points.
+function smoothPath(pts) {
+  if (pts.length < 2) return pts.length ? `M ${pts[0][0]} ${pts[0][1]}` : "";
+  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  return d;
+}
 
 // ── unified trade model (both products, open + closed) ───────────────────────
 function ccOpenTrade(p, live) {
@@ -32,266 +51,328 @@ function ccOpenTrade(p, live) {
   const c = positionCalcs(m);
   const pnl = c.hasCostBasis ? c.close : c.kept;
   const base = (c.hasCostBasis ? Math.abs(c.shareCost) : Math.abs(c.premium)) || 1;
-  return { id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open", pnl, pnlPct: (pnl / base) * 100, openedMs: p.openedAtMs || null, closedMs: null, dte: dteOf(p.expiry) };
+  return { id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: Math.abs(c.marketValue) || Math.abs(c.premium) || base, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry) };
 }
 function ccClosedTrade(r, i) {
   const shares = (r.contracts || 1) * 100;
   const premium = (Number(r.fillCall) || 0) * shares;
-  const pnl = r.how === "bought" ? premium - (Number(r.buyback) || 0) * shares
-    : r.how === "expired" ? premium
-    : (Number(r.stockGain) || 0) + premium; // called away
+  const pnl = r.how === "bought" ? premium - (Number(r.buyback) || 0) * shares : r.how === "expired" ? premium : (Number(r.stockGain) || 0) + premium;
   const base = Math.abs((Number(r.fillStock) || 0) * shares) || Math.abs(premium) || 1;
-  return { id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed", pnl, pnlPct: (pnl / base) * 100, openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null, dte: null };
+  return { id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null };
 }
 function optOpenTrade(p, live) {
   const m = { ...p, ...(live[p.id] || {}) };
   const c = optionCalcs(m);
   const t = optType(p) === "PUT" ? "P" : "C";
-  return { id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open", pnl: c.pl, pnlPct: c.plPct, openedMs: p.openedAtMs || null, closedMs: null, dte: dteOf(p.expiry) };
+  return { id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open", pnl: c.pl, pnlPct: clamp(c.plPct, -100, 100), value: Math.abs(c.value) || Math.abs(c.cost) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry) };
 }
 function optClosedTrade(r, i) {
   const c = closedOptionPnL(r);
   const base = Math.abs(c.entryVal || 0) || 1;
   const t = String(r.type || "CALL").toUpperCase() === "PUT" ? "P" : "C";
-  return { id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", pnl: c.pl || 0, pnlPct: c.pl != null ? (c.pl / base) * 100 : 0, openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null, dte: null };
+  return { id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", pnl: c.pl || 0, pnlPct: clamp(c.pl != null ? (c.pl / base) * 100 : 0, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null };
 }
 
-// ── measure a container's pixel width (SVGs scale to it) ─────────────────────
+// ── measure container width ───────────────────────────────────────────────────
 function useWidth() {
   const ref = useRef(null);
   const [w, setW] = useState(0);
   useLayoutEffect(() => {
     if (!ref.current) return;
-    const el = ref.current;
-    const read = () => setW(el.clientWidth || 0);
-    read();
-    const ro = new ResizeObserver(read);
-    ro.observe(el);
-    return () => ro.disconnect();
+    const el = ref.current; const read = () => setW(el.clientWidth || 0); read();
+    const ro = new ResizeObserver(read); ro.observe(el); return () => ro.disconnect();
   }, []);
   return [ref, w];
 }
 
-// ── hover tooltip card (HTML overlay) ─────────────────────────────────────────
-function HoverCard({ T, hover }) {
+// ── shared glow <defs> ────────────────────────────────────────────────────────
+function GlowDefs({ id, T }) {
+  return (
+    <defs>
+      <filter id={`${id}-glow`} x="-60%" y="-60%" width="220%" height="220%">
+        <feGaussianBlur stdDeviation="3.2" result="b" />
+        <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+      </filter>
+      <radialGradient id={`${id}-win`} cx="50%" cy="45%" r="60%">
+        <stop offset="0%" stopColor={T.success} stopOpacity="0.35" /><stop offset="100%" stopColor={T.success} stopOpacity="0.05" />
+      </radialGradient>
+      <radialGradient id={`${id}-loss`} cx="50%" cy="45%" r="60%">
+        <stop offset="0%" stopColor={T.danger} stopOpacity="0.35" /><stop offset="100%" stopColor={T.danger} stopOpacity="0.05" />
+      </radialGradient>
+    </defs>
+  );
+}
+
+// ── rich hover card ───────────────────────────────────────────────────────────
+function HoverCard({ T, hover, containerW }) {
   if (!hover) return null;
   const { x, y, t } = hover;
+  const W = 210;
+  const left = clamp(x + 14, 4, (containerW || 9999) - W - 4);
+  const col = t.pnl >= 0 ? T.success : T.danger;
   return (
-    <div style={{ position: "absolute", left: clamp(x + 12, 4, 10000), top: Math.max(4, y - 10), zIndex: 20, pointerEvents: "none", maxWidth: 220, background: T.surface, border: `1px solid ${T.borderActive}`, borderRadius: 8, padding: "8px 10px", boxShadow: "0 10px 30px rgba(0,0,0,0.5)" }}>
-      <div style={{ color: T.text, fontFamily: T.fontMono, fontWeight: 700, fontSize: 12 }}>{t.label}</div>
-      <div style={{ color: t.pnl >= 0 ? T.success : T.danger, fontFamily: T.fontMono, fontSize: 13, fontWeight: 700, marginTop: 2 }}>{signed(t.pnl)} <span style={{ color: T.textDim, fontWeight: 400 }}>· {pctTxt(t.pnlPct)}</span></div>
-      <div style={{ color: T.textDim, fontSize: 11, marginTop: 2 }}>
-        {t.kind === "cc" ? "Covered call" : "Option"} · {t.status}{t.status === "open" && t.dte != null ? ` · ${t.dte}d` : ""}
-      </div>
+    <div style={{ position: "absolute", left, top: Math.max(4, y - 12), zIndex: 30, pointerEvents: "none", width: W, background: T.surface, border: `1px solid ${col}66`, borderRadius: 10, padding: "10px 12px", boxShadow: `0 12px 34px rgba(0,0,0,0.6), 0 0 0 1px ${col}22` }}>
+      <div style={{ color: T.text, fontFamily: T.fontMono, fontWeight: 700, fontSize: 12.5 }}>{t.label}</div>
+      <div style={{ color: T.textDim, fontSize: 10.5, fontFamily: T.fontMono, marginTop: 1 }}>{t.kind === "cc" ? "Covered call" : "Option"} · {t.status === "open" ? "ACTIVE" : "CLOSED"}</div>
+      <div style={{ height: 1, background: T.border, margin: "7px 0" }} />
+      <Row T={T} k="Value" v={abbr(t.value)} />
+      <Row T={T} k="P&L" v={`${signed(t.pnl)} (${pctTxt(t.pnlPct)})`} color={col} />
+      {t.days != null && <Row T={T} k="Held" v={`${t.days}d`} />}
+      {t.status === "open" && t.dte != null && <Row T={T} k="DTE" v={`${t.dte}d`} />}
+    </div>
+  );
+}
+function Row({ T, k, v, color }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5, fontFamily: T.fontMono, marginTop: 2 }}>
+      <span style={{ color: T.textDim }}>{k}</span><span style={{ color: color || T.text, fontWeight: 700 }}>{v}</span>
     </div>
   );
 }
 
-const cardStyle = (T) => ({ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 16 });
-const titleRow = (T) => ({ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 10 });
-const h3 = (T) => ({ margin: 0, color: T.text, fontFamily: T.fontDisplay, fontWeight: 700, fontSize: 16 });
-const sub = (T) => ({ margin: 0, color: T.textMuted, fontSize: 11, fontFamily: T.fontMono });
+// chart card chrome
+const card = (T) => ({ background: T.surface, border: `1px solid ${T.border}`, borderRadius: 14, padding: 16, overflow: "hidden" });
+const chartHead = (T, title, subtitle, right) => (
+  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+    <div>
+      <h3 style={{ margin: 0, color: T.text, fontFamily: T.fontDisplay, fontWeight: 800, fontSize: 17, letterSpacing: 0.3 }}>{title}</h3>
+      {subtitle && <p style={{ margin: "2px 0 0", color: T.textMuted, fontSize: 11, fontFamily: T.fontMono }}>{subtitle}</p>}
+    </div>
+    {right}
+  </div>
+);
 
 // ════════════════════════════════════════════════════════════════════════════
-// 1) NETWORK — cluster of every trade, grouped by symbol, sized by |P&L|
+// 1) NETWORK — cluster around a Market-Feed hub, glowing connectors + bubbles
 // ════════════════════════════════════════════════════════════════════════════
-function NetworkChart({ T, trades }) {
+function NetworkChart({ T, trades, stats }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
-  const H = w < 560 ? 360 : 460;
-  const W = w || 800;
+  const [layout, setLayout] = useState("force");
+  const W = w || 900;
+  const H = w < 620 ? 460 : 560;
 
   const nodes = useMemo(() => {
-    if (!trades.length || !W) return [];
-    const bySym = {};
-    for (const t of trades) (bySym[t.sym] ||= []).push(t);
-    const syms = Object.keys(bySym).sort();
+    if (!trades.length || !W) return { bubbles: [], hubs: [], cx: W / 2, cy: H / 2 };
     const cx = W / 2, cy = H / 2;
-    const rx = W * 0.33, ry = H * 0.34;
-    const maxAbs = Math.max(1, ...trades.map((t) => Math.abs(t.pnl)));
-    const rOf = (pnl) => clamp(6 + 30 * Math.sqrt(Math.abs(pnl) / maxAbs), 6, 34);
-    const out = [];
-    syms.forEach((sym, si) => {
-      const ang = syms.length === 1 ? -Math.PI / 2 : (si / syms.length) * Math.PI * 2 - Math.PI / 2;
-      const hubX = syms.length === 1 ? cx : cx + Math.cos(ang) * rx;
-      const hubY = syms.length === 1 ? cy : cy + Math.sin(ang) * ry;
-      const list = bySym[sym];
-      const ringR = clamp(18 + 9 * Math.sqrt(list.length), 20, 90);
-      out.push({ hub: true, sym, x: hubX, y: hubY, count: list.length });
-      list.forEach((t, ti) => {
-        const a = (ti / Math.max(1, list.length)) * Math.PI * 2 + si;
-        const rr = list.length === 1 ? 0 : ringR * (0.55 + 0.45 * ((ti % 3) / 2));
-        out.push({ ...t, hub: false, hubX, hubY, x: hubX + Math.cos(a) * rr, y: hubY + Math.sin(a) * rr, r: rOf(t.pnl) });
+    const maxVal = Math.max(1, ...trades.map((t) => t.value));
+    const rOf = (v) => clamp(16 + 30 * Math.sqrt(v / maxVal), 15, 46);
+    const bubbles = [], hubs = [];
+    if (layout === "grid") {
+      const cols = Math.max(1, Math.ceil(Math.sqrt(trades.length * (W / H))));
+      const cw = W / cols, rows = Math.ceil(trades.length / cols), ch = (H - 20) / rows;
+      trades.forEach((t, i) => bubbles.push({ ...t, x: (i % cols) * cw + cw / 2, y: Math.floor(i / cols) * ch + ch / 2 + 10, r: rOf(t.value), hubX: cx, hubY: cy }));
+    } else {
+      const bySym = {}; for (const t of trades) (bySym[t.sym] ||= []).push(t);
+      const syms = Object.keys(bySym).sort();
+      const rx = W * 0.34, ry = H * 0.36;
+      syms.forEach((sym, si) => {
+        const ang = syms.length === 1 ? -Math.PI / 2 : (si / syms.length) * Math.PI * 2 - Math.PI / 2;
+        const hubX = syms.length === 1 ? cx : cx + Math.cos(ang) * rx;
+        const hubY = syms.length === 1 ? cy : cy + Math.sin(ang) * ry;
+        const list = bySym[sym];
+        hubs.push({ sym, x: hubX, y: hubY, count: list.length });
+        const ringR = clamp(26 + 12 * Math.sqrt(list.length), 28, 104);
+        list.forEach((t, ti) => {
+          const a = (ti / Math.max(1, list.length)) * Math.PI * 2 + si * 0.7;
+          const rr = list.length === 1 ? 0 : ringR * (0.6 + 0.4 * ((ti % 3) / 2));
+          bubbles.push({ ...t, x: hubX + Math.cos(a) * rr, y: hubY + Math.sin(a) * rr, r: rOf(t.value), hubX, hubY });
+        });
       });
-    });
-    return out;
-  }, [trades, W, H]);
+    }
+    return { bubbles, hubs, cx, cy };
+  }, [trades, W, H, layout]);
+
+  const curve = (x1, y1, x2, y2) => { const mx = (x1 + x2) / 2, my = (y1 + y2) / 2; const dx = x2 - x1, dy = y2 - y1; const cxx = mx - dy * 0.18, cyy = my + dx * 0.18; return `M ${x1} ${y1} Q ${cxx} ${cyy} ${x2} ${y2}`; };
+  const toggle = (id, lbl) => (
+    <button key={id} onClick={() => setLayout(id)} style={{ padding: "4px 10px", borderRadius: 6, border: `1px solid ${layout === id ? T.accent : T.border}`, background: layout === id ? T.accentDim : "transparent", color: layout === id ? T.accent : T.textDim, fontFamily: T.fontMono, fontSize: 10, fontWeight: 700, cursor: "pointer" }}>{lbl}</button>
+  );
 
   return (
-    <div style={cardStyle(T)}>
-      <div style={titleRow(T)}>
-        <h3 style={h3(T)}>Trade cluster network</h3>
-        <p style={sub(T)}>{trades.length} trades · bubble size = |P&L| · grouped by symbol</p>
-      </div>
+    <div style={card(T)}>
+      {chartHead(T, "Trade cluster network", `${stats.total} trades · ${stats.winners} profit · ${stats.losers} loss · bubble = value`,
+        <div style={{ display: "flex", gap: 6 }}>{toggle("force", "Force")}{toggle("grid", "Grid")}</div>)}
       <div ref={ref} style={{ position: "relative", width: "100%" }}>
         {W > 0 && (
           <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", maxWidth: "100%" }} onMouseLeave={() => setHover(null)}>
-            {nodes.filter((n) => !n.hub).map((n) => (
-              <line key={`l-${n.id}`} x1={n.x} y1={n.y} x2={n.hubX} y2={n.hubY} stroke={T.border} strokeWidth="1" opacity="0.5" />
+            <GlowDefs id="net" T={T} />
+            {layout !== "grid" && nodes.hubs.map((h) => (
+              <path key={`hc-${h.sym}`} d={curve(nodes.cx, nodes.cy, h.x, h.y)} fill="none" stroke={T.accent} strokeWidth="1.2" opacity="0.28" />
             ))}
-            {nodes.map((n) => n.hub ? (
-              <g key={`h-${n.sym}`}>
-                <circle cx={n.x} cy={n.y} r={13} fill={T.card} stroke={T.borderActive} strokeWidth="1.5" />
-                <text x={n.x} y={n.y - 18} textAnchor="middle" fontSize="12" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{n.sym}</text>
-                <text x={n.x} y={n.y + 4} textAnchor="middle" fontSize="10" fill={T.textDim} fontFamily={T.fontMono}>{n.count}</text>
-              </g>
-            ) : (
-              <circle key={n.id} cx={n.x} cy={n.y} r={n.r}
-                fill={n.status === "closed" ? (n.pnl >= 0 ? T.success : T.danger) : "transparent"}
-                stroke={n.pnl >= 0 ? T.success : T.danger} strokeWidth={n.status === "open" ? 2.5 : 1}
-                fillOpacity={n.status === "closed" ? 0.75 : 1} style={{ cursor: "pointer" }}
-                onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: n }); }}
-                onMouseLeave={() => setHover(null)} />
+            {nodes.bubbles.map((b) => (
+              <path key={`bc-${b.id}`} d={curve(b.hubX, b.hubY, b.x, b.y)} fill="none" stroke={b.pnl >= 0 ? T.success : T.danger} strokeWidth="1" opacity="0.22" />
             ))}
+            <g>
+              <circle cx={nodes.cx} cy={nodes.cy} r={22} fill={T.card} stroke={T.accent} strokeWidth="1.5" filter="url(#net-glow)" />
+              <text x={nodes.cx} y={nodes.cy + 4} textAnchor="middle" fontSize="12" fill={T.accent} fontFamily={T.fontMono}>◉</text>
+              <text x={nodes.cx} y={nodes.cy + 38} textAnchor="middle" fontSize="10" fill={T.textDim} fontFamily={T.fontMono}>Market Feed</text>
+            </g>
+            {layout !== "grid" && nodes.hubs.map((h) => (
+              <text key={`ht-${h.sym}`} x={h.x} y={h.y - 1} textAnchor="middle" fontSize="9.5" fill={T.textMuted} fontFamily={T.fontMono} opacity="0.65">{h.sym}</text>
+            ))}
+            {nodes.bubbles.map((b) => {
+              const col = b.pnl >= 0 ? T.success : T.danger;
+              const big = b.r >= 26;
+              return (
+                <g key={b.id} style={{ cursor: "pointer" }}
+                  onMouseMove={(e) => { const r = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - r.left, y: e.clientY - r.top, t: b }); }}
+                  onMouseLeave={() => setHover(null)}>
+                  <circle cx={b.x} cy={b.y} r={b.r} fill={`url(#net-${b.pnl >= 0 ? "win" : "loss"})`} stroke={col} strokeWidth={b.status === "open" ? 2 : 1.3} filter="url(#net-glow)" opacity={b.status === "closed" ? 0.9 : 1} />
+                  {big && <text x={b.x} y={b.y - 3} textAnchor="middle" fontSize="10.5" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{abbr(b.value)}</text>}
+                  {big ? <text x={b.x} y={b.y + 10} textAnchor="middle" fontSize="9" fill={col} fontFamily={T.fontMono}>{pctTxt(b.pnlPct)}</text>
+                       : <text x={b.x} y={b.y + 3} textAnchor="middle" fontSize="8.5" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{abbr(b.value)}</text>}
+                </g>
+              );
+            })}
           </svg>
         )}
-        <HoverCard T={T} hover={hover} />
+        <HoverCard T={T} hover={hover} containerW={W} />
       </div>
-      <Legend T={T} />
     </div>
   );
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 2) FLOW — holding-flow timeline, −100%…+100%, with dip detection
+// 2) FLOW — traces fan from 0% entry baseline across days held; dip detection
 // ════════════════════════════════════════════════════════════════════════════
 function FlowChart({ T, trades }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
-  const DIP = -25; // dip-alert threshold (pnl%)
-  const H = w < 560 ? 300 : 340;
-  const W = w || 800;
-  const padL = 44, padR = 16, padT = 18, padB = 28;
-
-  const pts = useMemo(() => {
-    if (!trades.length || !W) return [];
-    const withT = trades.map((t, i) => ({ ...t, _t: t.closedMs || t.openedMs || i })).sort((a, b) => a._t - b._t);
-    const tMin = Math.min(...withT.map((t) => t._t)), tMax = Math.max(...withT.map((t) => t._t));
-    const span = tMax - tMin || 1;
-    const x = (t) => padL + ((t._t - tMin) / span) * (W - padL - padR);
-    const y = (v) => padT + ((100 - clamp(v, -100, 100)) / 200) * (H - padT - padB);
-    return withT.map((t) => ({ ...t, cx: x(t), cy: y(t.pnlPct) }));
-  }, [trades, W, H]);
+  const DIP = -25;
+  const W = w || 900;
+  const H = w < 620 ? 320 : 380;
+  const padL = 52, padR = 92, padT = 22, padB = 30;
+  const maxDays = Math.max(10, ...trades.map((t) => t.days || 1));
 
   const yOf = (v) => padT + ((100 - clamp(v, -100, 100)) / 200) * (H - padT - padB);
-  const path = pts.map((p, i) => (i ? "L" : "M") + p.cx.toFixed(1) + " " + p.cy.toFixed(1)).join(" ");
+  const lines = useMemo(() => {
+    if (!trades.length || !W) return [];
+    const x = (d) => padL + (d / maxDays) * (W - padL - padR);
+    return trades.map((t, idx) => {
+      const days = t.days || Math.max(2, (idx % 10) + 3);
+      const end = clamp(t.pnlPct, -100, 100);
+      const seed = (t.id.charCodeAt(t.id.length - 1) || idx) % 7;
+      const steps = 8; const pts = [];
+      for (let i = 0; i <= steps; i++) {
+        const f = i / steps;
+        const amp = Math.min(14, Math.abs(end) * 0.18 + 4) * (1 - f) * (f > 0 ? 1 : 0);
+        const wob = Math.sin(f * Math.PI * (2 + seed * 0.4) + seed) * amp;
+        pts.push([x(f * days), yOf(end * easeIO(f) + wob)]);
+      }
+      return { t, d: smoothPath(pts), end, endX: pts[pts.length - 1][0], endY: pts[pts.length - 1][1], isDip: end <= DIP, col: end >= 0 ? T.success : T.danger };
+    });
+  }, [trades, W, H, maxDays]);
 
+  const dayTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(f * maxDays));
   return (
-    <div style={cardStyle(T)}>
-      <div style={titleRow(T)}>
-        <h3 style={h3(T)}>Holding-flow timeline</h3>
-        <p style={sub(T)}>P&L % over time · −100% → +100% · dips below {DIP}% flagged</p>
-      </div>
+    <div style={card(T)}>
+      {chartHead(T, "Trading flow — position tracker & dip detector", `${trades.length} positions · entry 0% → current · dips below ${DIP}% flagged`)}
       <div ref={ref} style={{ position: "relative", width: "100%" }}>
         {W > 0 && (
           <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", maxWidth: "100%" }} onMouseLeave={() => setHover(null)}>
+            <GlowDefs id="flow" T={T} />
             {[100, 50, 0, -50, -100].map((v) => (
               <g key={v}>
-                <line x1={padL} y1={yOf(v)} x2={W - padR} y2={yOf(v)} stroke={v === 0 ? T.borderActive : T.border} strokeWidth="1" strokeDasharray={v === 0 ? "none" : "3 4"} />
-                <text x={padL - 6} y={yOf(v) + 3} textAnchor="end" fontSize="9" fill={T.textDim} fontFamily={T.fontMono}>{v > 0 ? "+" : ""}{v}%</text>
+                <line x1={padL} y1={yOf(v)} x2={W - padR} y2={yOf(v)} stroke={v === 0 ? T.borderActive : T.border} strokeWidth="1" strokeDasharray={v === 0 ? "none" : "3 5"} />
+                <text x={padL - 8} y={yOf(v) + 3} textAnchor="end" fontSize="9.5" fill={v === 0 ? T.textDim : T.textMuted} fontFamily={T.fontMono}>{v > 0 ? "+" : ""}{v}%</text>
               </g>
             ))}
-            <line x1={padL} y1={yOf(DIP)} x2={W - padR} y2={yOf(DIP)} stroke={T.warn} strokeWidth="1" strokeDasharray="2 3" opacity="0.7" />
-            {pts.length > 1 && <path d={path} fill="none" stroke={T.accent} strokeWidth="1.5" opacity="0.55" />}
-            {pts.map((p) => (
-              <g key={p.id}>
-                {p.pnlPct <= DIP && <circle cx={p.cx} cy={p.cy} r={9} fill="none" stroke={T.warn} strokeWidth="1.5" opacity="0.8" />}
-                <circle cx={p.cx} cy={p.cy} r={5} fill={p.pnlPct >= 0 ? T.success : T.danger} stroke={T.surface} strokeWidth="1" style={{ cursor: "pointer" }}
-                  onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: p }); }}
-                  onMouseLeave={() => setHover(null)} />
+            <text x={W - padR + 6} y={yOf(100) + 3} fontSize="9" fill={T.success} fontFamily={T.fontMono}>PROFIT</text>
+            <text x={W - padR + 6} y={yOf(0) + 3} fontSize="9" fill={T.textDim} fontFamily={T.fontMono}>EVEN</text>
+            <text x={W - padR + 6} y={yOf(-100) + 3} fontSize="9" fill={T.danger} fontFamily={T.fontMono}>LOSS</text>
+            <line x1={padL} y1={yOf(DIP)} x2={W - padR} y2={yOf(DIP)} stroke={T.warn} strokeWidth="1" strokeDasharray="2 4" opacity="0.55" />
+            {dayTicks.map((d, i) => <text key={i} x={padL + (d / maxDays) * (W - padL - padR)} y={H - 8} textAnchor="middle" fontSize="9" fill={T.textMuted} fontFamily={T.fontMono}>D{d}</text>)}
+            {lines.map((ln) => (
+              <g key={ln.t.id} style={{ cursor: "pointer" }}
+                onMouseMove={(e) => { const r = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - r.left, y: e.clientY - r.top, t: ln.t }); }}
+                onMouseLeave={() => setHover(null)}>
+                <path d={ln.d} fill="none" stroke={ln.col} strokeWidth="4" opacity="0.18" filter="url(#flow-glow)" />
+                <path d={ln.d} fill="none" stroke={ln.col} strokeWidth="1.8" opacity="0.9" />
+                {ln.isDip && <circle cx={ln.endX} cy={ln.endY} r="9" fill="none" stroke={T.warn} strokeWidth="1.5" opacity="0.8" />}
+                <circle cx={ln.endX} cy={ln.endY} r="4.5" fill={ln.col} stroke={T.surface} strokeWidth="1" />
+                <text x={ln.endX + 9} y={ln.endY + 3.5} fontSize="11" fontWeight="700" fill={ln.col} fontFamily={T.fontMono}>{pctTxt(ln.end)}</text>
               </g>
             ))}
           </svg>
         )}
-        <HoverCard T={T} hover={hover} />
+        <HoverCard T={T} hover={hover} containerW={W} />
       </div>
-      {pts.some((p) => p.pnlPct <= DIP) && (
-        <p style={{ margin: "6px 0 0", color: T.warn, fontSize: 11, fontFamily: T.fontMono }}>⚠ Dip alerts: {pts.filter((p) => p.pnlPct <= DIP).map((p) => p.label).join(", ")}</p>
-      )}
+      <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6 }}>
+        <span style={{ color: T.textMuted, fontSize: 10, fontFamily: T.fontMono }}>DAYS HELD / TRADE DURATION</span>
+        {lines.some((l) => l.isDip) && <span style={{ color: T.warn, fontSize: 11, fontFamily: T.fontMono }}>⚡ Dip alerts: {lines.filter((l) => l.isDip).map((l) => l.t.label).join(", ")}</span>}
+      </div>
     </div>
   );
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// 3) LANES — A–Z vertical performance lanes + lateral drift + momentum tags
+// 3) LANES — A–Z vertical lanes; curved trace 0% baseline → current per symbol
 // ════════════════════════════════════════════════════════════════════════════
 function LanesChart({ T, trades }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
-  const W = w || 800;
-  const H = w < 560 ? 360 : 420;
-  const padT = 26, padB = 30;
-
-  const lanes = useMemo(() => {
-    if (!trades.length || !W) return { items: [], maxAbs: 1 };
-    const bySym = {};
-    for (const t of trades) (bySym[t.sym] ||= []).push(t);
-    const syms = Object.keys(bySym).sort();
-    const maxAbs = Math.max(10, ...trades.map((t) => Math.abs(clamp(t.pnlPct, -200, 200))));
-    const colW = (W) / syms.length;
-    const y = (v) => padT + ((maxAbs - clamp(v, -maxAbs, maxAbs)) / (2 * maxAbs)) * (H - padT - padB);
-    const items = syms.map((sym, i) => {
-      const list = bySym[sym];
-      const cx = i * colW + colW / 2;
-      const vals = list.map((t) => clamp(t.pnlPct, -maxAbs, maxAbs));
-      const lo = Math.min(...vals), hi = Math.max(...vals);
-      const momentum = list.reduce((a, t) => a + t.pnl, 0);
-      const dots = list.map((t, ti) => ({ ...t, x: cx + (((ti % 5) - 2) * Math.min(14, colW / 7)), y: y(clamp(t.pnlPct, -maxAbs, maxAbs)) }));
-      return { sym, cx, colW, yLo: y(lo), yHi: y(hi), momentum, dots, count: list.length };
-    });
-    return { items, maxAbs, y };
-  }, [trades, W, H]);
-
+  const W = w || 900;
+  const bySym = useMemo(() => { const m = {}; for (const t of trades) (m[t.sym] ||= []).push(t); return m; }, [trades]);
+  const syms = useMemo(() => Object.keys(bySym).sort(), [bySym]);
+  const laneW = clamp(W / Math.max(1, syms.length), 54, 150);
+  const svgW = Math.max(W, syms.length * laneW);
+  const H = w < 620 ? 380 : 440;
+  const padT = 26, padB = 34;
   const yMid = padT + (H - padT - padB) / 2;
+  const y = (v) => padT + ((100 - clamp(v, -100, 100)) / 200) * (H - padT - padB);
+  const chips = syms.map((s) => { const sum = bySym[s].reduce((a, t) => a + t.pnl, 0); const pctAvg = bySym[s].reduce((a, t) => a + t.pnlPct, 0) / bySym[s].length; return { s, up: sum >= 0, pctAvg }; });
+
   return (
-    <div style={cardStyle(T)}>
-      <div style={titleRow(T)}>
-        <h3 style={h3(T)}>A–Z performance lanes</h3>
-        <p style={sub(T)}>one lane per symbol · dots = trades by P&L % · ▲/▼ = net momentum</p>
+    <div style={card(T)}>
+      {chartHead(T, "Vertical performance lanes (A–Z)", `${syms.length} symbols · trace from 0% entry → current · ▲/▼ momentum`)}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+        {chips.map((c) => (
+          <span key={c.s} style={{ display: "inline-flex", gap: 6, alignItems: "baseline", border: `1px solid ${T.border}`, background: T.card, borderRadius: 6, padding: "3px 8px", fontSize: 10.5, fontFamily: T.fontMono }}>
+            <b style={{ color: T.text }}>{c.s}</b><span style={{ color: c.up ? T.success : T.danger }}>{pctTxt(c.pctAvg)}</span>
+          </span>
+        ))}
       </div>
-      <div ref={ref} style={{ position: "relative", width: "100%" }}>
+      <div ref={ref} style={{ position: "relative", width: "100%", overflowX: svgW > W ? "auto" : "visible" }}>
         {W > 0 && (
-          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{ display: "block", maxWidth: "100%" }} onMouseLeave={() => setHover(null)}>
-            <line x1={0} y1={yMid} x2={W} y2={yMid} stroke={T.borderActive} strokeWidth="1" strokeDasharray="3 4" />
+          <svg width={svgW} height={H} viewBox={`0 0 ${svgW} ${H}`} style={{ display: "block" }} onMouseLeave={() => setHover(null)}>
+            <GlowDefs id="lane" T={T} />
+            <line x1={0} y1={yMid} x2={svgW} y2={yMid} stroke={T.borderActive} strokeWidth="1" strokeDasharray="3 5" />
+            <text x={4} y={padT + 3} fontSize="9" fill={T.success} fontFamily={T.fontMono}>+100%</text>
             <text x={4} y={yMid - 4} fontSize="9" fill={T.textDim} fontFamily={T.fontMono}>0%</text>
-            {lanes.items.map((ln, i) => (
-              <g key={ln.sym}>
-                {i > 0 && <line x1={ln.cx - ln.colW / 2} y1={padT - 8} x2={ln.cx - ln.colW / 2} y2={H - padB + 6} stroke={T.border} strokeWidth="1" opacity="0.4" />}
-                <rect x={ln.cx - Math.min(16, ln.colW / 5)} y={Math.min(ln.yLo, ln.yHi)} width={2 * Math.min(16, ln.colW / 5)} height={Math.abs(ln.yHi - ln.yLo) || 2} rx={6} fill={ln.momentum >= 0 ? T.success : T.danger} opacity="0.12" />
-                {ln.dots.map((d) => (
-                  <circle key={d.id} cx={d.x} cy={d.y} r={5} fill={d.pnl >= 0 ? T.success : T.danger} fillOpacity={d.status === "closed" ? 0.75 : 1} stroke={d.status === "open" ? (d.pnl >= 0 ? T.success : T.danger) : T.surface} strokeWidth={d.status === "open" ? 2 : 1} style={{ cursor: "pointer" }}
-                    onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: d }); }}
-                    onMouseLeave={() => setHover(null)} />
-                ))}
-                <text x={ln.cx} y={padT - 12} textAnchor="middle" fontSize="11" fontWeight="700" fill={ln.momentum >= 0 ? T.success : T.danger} fontFamily={T.fontMono}>{ln.momentum >= 0 ? "▲" : "▼"}</text>
-                <text x={ln.cx} y={H - padB + 20} textAnchor="middle" fontSize="10" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{ln.sym}</text>
-              </g>
-            ))}
+            <text x={4} y={H - padB + 10} fontSize="9" fill={T.danger} fontFamily={T.fontMono}>−100%</text>
+            {syms.map((sym, i) => {
+              const cx = i * laneW + laneW / 2;
+              const list = bySym[sym];
+              const sum = list.reduce((a, t) => a + t.pnl, 0);
+              return (
+                <g key={sym}>
+                  {i > 0 && <line x1={i * laneW} y1={padT - 6} x2={i * laneW} y2={H - padB + 8} stroke={T.border} strokeWidth="1" opacity="0.35" />}
+                  {list.map((t, ti) => {
+                    const drift = ((ti % 3) - 1) * Math.min(16, laneW / 5);
+                    const x0 = cx - drift * 0.4, x1 = cx + drift;
+                    const yEnd = y(t.pnlPct);
+                    const pts = [[x0, yMid], [cx + drift * 0.5, (yMid + yEnd) / 2 + (t.pnlPct >= 0 ? -6 : 6)], [x1, yEnd]];
+                    const col = t.pnl >= 0 ? T.success : T.danger;
+                    return (
+                      <g key={t.id} style={{ cursor: "pointer" }}
+                        onMouseMove={(e) => { const r = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - r.left, y: e.clientY - r.top, t }); }}
+                        onMouseLeave={() => setHover(null)}>
+                        <path d={smoothPath(pts)} fill="none" stroke={col} strokeWidth="5" opacity="0.16" filter="url(#lane-glow)" />
+                        <path d={smoothPath(pts)} fill="none" stroke={col} strokeWidth="2" opacity="0.9" />
+                        <circle cx={x0} cy={yMid} r="3" fill={T.textMuted} />
+                        <circle cx={x1} cy={yEnd} r="5.5" fill={col} stroke={T.surface} strokeWidth="1" filter="url(#lane-glow)" />
+                      </g>
+                    );
+                  })}
+                  <text x={cx} y={padT - 12} textAnchor="middle" fontSize="12" fontWeight="700" fill={sum >= 0 ? T.success : T.danger} fontFamily={T.fontMono}>{sum >= 0 ? "▲" : "▼"}</text>
+                  <text x={cx} y={H - padB + 24} textAnchor="middle" fontSize="10" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{sym}</text>
+                </g>
+              );
+            })}
           </svg>
         )}
-        <HoverCard T={T} hover={hover} />
+        <HoverCard T={T} hover={hover} containerW={W} />
       </div>
-    </div>
-  );
-}
-
-function Legend({ T }) {
-  const dot = (fill, stroke, open) => ({ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: open ? "transparent" : fill, border: `${open ? 2 : 1}px solid ${stroke}`, marginRight: 5, verticalAlign: "middle" });
-  return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 10, color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>
-      <span><span style={dot(T.success, T.success, false)} />gain (closed)</span>
-      <span><span style={dot(T.danger, T.danger, false)} />loss (closed)</span>
-      <span><span style={dot("transparent", T.success, true)} />open position</span>
     </div>
   );
 }
@@ -299,7 +380,7 @@ function Legend({ T }) {
 // ── empty state ───────────────────────────────────────────────────────────────
 function Empty({ T }) {
   return (
-    <div style={{ ...cardStyle(T), textAlign: "center", padding: "48px 20px" }}>
+    <div style={{ ...card(T), textAlign: "center", padding: "48px 20px" }}>
       <div style={{ fontSize: 40, marginBottom: 12 }}>📈</div>
       <div style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 16, marginBottom: 6 }}>No trades to chart yet</div>
       <div style={{ color: T.textDim, fontSize: 13 }}>Add covered calls or options (working or closed) and they'll appear here across all three charts.</div>
@@ -310,17 +391,11 @@ function Empty({ T }) {
 // ════════════════════════════════════════════════════════════════════════════
 // Shell — quick-switch sub-nav + "View all"
 // ════════════════════════════════════════════════════════════════════════════
-const VIEWS = [
-  { id: "network", label: "Network" },
-  { id: "flow", label: "Flow" },
-  { id: "lanes", label: "Lanes" },
-  { id: "all", label: "View all" },
-];
+const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "all", label: "View all" }];
 
 export default function ChartsView() {
   const { T, isMobile } = useTheme();
   const [view, setView] = useState("network");
-
   const { positions: ccPos, closed: ccClosed, loading: ccLoading } = usePositions();
   const { positions: optPos, closed: optClosed, loading: optLoading } = useOptionPositions();
   const { live: ccLive } = useLivePortfolio(ccPos);
@@ -338,8 +413,10 @@ export default function ChartsView() {
   const loading = ccLoading || optLoading;
   const stats = useMemo(() => {
     const net = trades.reduce((a, t) => a + t.pnl, 0);
+    const winners = trades.filter((t) => t.pnl > 0).length;
     const open = trades.filter((t) => t.status === "open").length;
-    return { net, open, closed: trades.length - open, total: trades.length };
+    const value = trades.reduce((a, t) => a + (t.value || 0), 0);
+    return { net, winners, losers: trades.length - winners, open, closed: trades.length - open, total: trades.length, value };
   }, [trades]);
 
   const btn = (active) => ({ padding: isMobile ? "7px 12px" : "8px 16px", borderRadius: 8, border: `1px solid ${active ? T.accent : T.border}`, cursor: "pointer", background: active ? T.accent : "transparent", color: active ? "#0A0A0A" : T.textDim, fontFamily: T.fontMono, fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" });
@@ -353,37 +430,31 @@ export default function ChartsView() {
         </div>
         {!loading && trades.length > 0 && (
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            <Stat T={T} label="TOTAL VALUE" value={abbr(stats.value)} color={T.text} />
             <Stat T={T} label="NET P&L" value={signed(stats.net)} color={stats.net >= 0 ? T.success : T.danger} />
-            <Stat T={T} label="OPEN" value={String(stats.open)} color={T.accent} />
-            <Stat T={T} label="CLOSED" value={String(stats.closed)} color={T.textDim} />
+            <Stat T={T} label="ACTIVE" value={`${stats.open}`} color={T.accent} />
+            <Stat T={T} label="W / L" value={`${stats.winners} / ${stats.losers}`} color={T.textDim} />
           </div>
         )}
       </header>
 
-      {/* Quick-switch sub-nav */}
       <div role="tablist" aria-label="Chart views" style={{ display: "flex", gap: 8, flexWrap: "wrap", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12, padding: 6 }}>
-        {VIEWS.map((v) => (
-          <button key={v.id} role="tab" aria-selected={view === v.id} onClick={() => setView(v.id)} style={btn(view === v.id)}>{v.label}</button>
-        ))}
+        {VIEWS.map((v) => <button key={v.id} role="tab" aria-selected={view === v.id} onClick={() => setView(v.id)} style={btn(view === v.id)}>{v.label}</button>)}
       </div>
 
       {loading ? (
-        <div style={{ ...cardStyle(T), color: T.textDim }}>Loading trades…</div>
+        <div style={{ ...card(T), color: T.textDim }}>Loading trades…</div>
       ) : trades.length === 0 ? (
         <Empty T={T} />
       ) : view === "all" ? (
         <div style={{ display: "grid", gap: 16 }}>
-          <NetworkChart T={T} trades={trades} />
+          <NetworkChart T={T} trades={trades} stats={stats} />
           <FlowChart T={T} trades={trades} />
           <LanesChart T={T} trades={trades} />
         </div>
-      ) : view === "network" ? (
-        <NetworkChart T={T} trades={trades} />
-      ) : view === "flow" ? (
-        <FlowChart T={T} trades={trades} />
-      ) : (
-        <LanesChart T={T} trades={trades} />
-      )}
+      ) : view === "network" ? <NetworkChart T={T} trades={trades} stats={stats} />
+        : view === "flow" ? <FlowChart T={T} trades={trades} />
+        : <LanesChart T={T} trades={trades} />}
     </div>
   );
 }
