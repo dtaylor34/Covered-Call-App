@@ -11,16 +11,17 @@
 // Pure React + inline SVG (no D3). Day-by-day history isn't stored per position,
 // so each trace is synthesized from entry (0%) → current P&L% over days held.
 
-import { useState, useMemo, useRef, useLayoutEffect } from "react";
+import { useState, useMemo, useRef, useLayoutEffect, useEffect } from "react";
 import { useTheme } from "../../contexts/ThemeContext";
 import { usePositions } from "../../hooks/usePositions";
 import { useOptionPositions } from "../../hooks/useOptionPositions";
 import { useLivePortfolio } from "../../hooks/useLivePortfolio";
 import { useOptionLive } from "../../hooks/useOptionLive";
 import { useBrokerConnection } from "../../hooks/useBrokerConnection";
-import { positionCalcs } from "../../lib/coveredCallMath";
+import { positionCalcs, callVal, putVal } from "../../lib/coveredCallMath";
 import { optionCalcs, closedOptionPnL, optType, isLong } from "../../lib/optionsMath";
 import { groupIntoStrategies } from "../../lib/optionStrategies";
+import { getPriceHistory } from "../../services/priceHistory";
 
 const DAY = 86400000;
 const now = Date.now();
@@ -39,6 +40,15 @@ const easeIO = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 const titleCase = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
 // Human trade "type" for a single-leg option: Buy/Sell + Put/Call.
 const legType = (x) => `${isLong(x) ? "Buy" : "Sell"} ${optType(x) === "PUT" ? "Put" : "Call"}`;
+// % change of a trade's VALUE vs its entry, given an underlying close at time t.
+// cc: value tracks the stock. opt: model the option price from the underlying.
+function valuePct(lv, close, t) {
+  if (!lv || !(lv.entryPx > 0) || !(close > 0)) return null;
+  if (lv.kind === "cc") return (close / lv.entryPx - 1) * 100;
+  const days = Math.max(0, (lv.expiryMs - t) / DAY);
+  const v = lv.type === "PUT" ? putVal(close, lv.strike, days, lv.iv) : callVal(close, lv.strike, days, lv.iv);
+  return (v / lv.entryPx - 1) * 100;
+}
 
 // Catmull-Rom → cubic bezier smoothing of [x,y] points.
 function smoothPath(pts) {
@@ -63,6 +73,7 @@ function pack(o) {
   return {
     id: o.id, kind: o.kind, sym: o.sym, label: o.label, status: o.status, value: o.value, type: o.type,
     days: o.days, dte: o.dte, acct: o.acct, year: o.year, hasStock: o.hasStock,
+    openedMs: o.openedMs ?? null, closedMs: o.closedMs ?? null, lv: o.lv || null,
     comp: {
       // `value` is per-metric so a node's size/label matches the selected Data view
       // (e.g. Premium shows the premium amount, not the full stock notional).
@@ -84,6 +95,8 @@ function ccOpenTrade(p, live) {
     allPnl: has ? c.close : c.kept, allBase: has ? Math.abs(c.shareCost) : Math.abs(c.premium),
     premPnl: c.kept, premBase: Math.abs(c.premium),
     stockPnl: has ? c.stockPL : 0, stockBase: Math.abs(c.shareCost), hasStock: has,
+    openedMs: p.openedAtMs || null, closedMs: null,
+    lv: { kind: "cc", entryPx: Number(m.fillStock) || 0, curPx: Number(m.liveStock) || Number(m.fillStock) || 0 },
   });
 }
 function ccClosedTrade(r, i) {
@@ -100,6 +113,8 @@ function ccClosedTrade(r, i) {
     allPnl: premPnl + stockPnl, allBase: called ? stockBase : Math.abs(premium),
     premPnl, premBase: Math.abs(premium),
     stockPnl, stockBase, hasStock: called,
+    openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null,
+    lv: { kind: "cc", entryPx: Number(r.fillStock) || 0, curPx: Number(r.exitStock) || Number(r.fillStock) || 0 },
   });
 }
 function optOpenTrade(p, live, groupType) {
@@ -111,6 +126,8 @@ function optOpenTrade(p, live, groupType) {
     value: Math.abs(c.value) || Math.abs(c.cost) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null),
     allPnl: c.pl, allBase: Math.abs(c.cost) || 1, premPnl: c.pl, premBase: Math.abs(c.cost) || 1,
     stockPnl: 0, stockBase: 0, hasStock: false,
+    openedMs: p.openedAtMs || null, closedMs: null,
+    lv: { kind: "opt", entryPx: Number(m.fillPrice) || 0, curPx: m.livePrice != null && m.livePrice !== "" ? Number(m.livePrice) : Number(m.fillPrice) || 0, strike: Number(p.strike) || 0, iv: (Number(p.iv) || 25) / 100, type: optType(p), expiryMs: expMs(p.expiry) || now },
   });
 }
 function optClosedTrade(r, i) {
@@ -122,6 +139,8 @@ function optClosedTrade(r, i) {
     id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", type: legType(r),
     value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
     allPnl: pl, allBase: base, premPnl: pl, premBase: base, stockPnl: 0, stockBase: 0, hasStock: false,
+    openedMs: r.openedAtMs || null, closedMs: r.closedOnMs || null,
+    lv: { kind: "opt", entryPx: Number(c.fill) || 0, curPx: Number(c.exit) || Number(c.fill) || 0, strike: Number(r.strike) || 0, iv: (Number(r.iv) || 25) / 100, type: String(r.type || "CALL").toUpperCase() === "PUT" ? "PUT" : "CALL", expiryMs: expMs(r.expiry) || now },
   });
 }
 
@@ -429,6 +448,87 @@ function LanesChart({ T, trades }) {
   );
 }
 
+// ════════════════════════════════════════════════════════════════════════════
+// 4) LEVELS — per trade: purchase baseline, lifetime high, last-5-day range bar,
+//    and a green/red current-value dot (vs what you paid). All % vs entry value.
+// ════════════════════════════════════════════════════════════════════════════
+function levelsFor(t, hist) {
+  const lv = t.lv;
+  const currentPct = lv && lv.entryPx > 0 ? (lv.curPx / lv.entryPx - 1) * 100 : t.pnlPct;
+  const start = t.openedMs || 0, end = t.closedMs || now;
+  const pts = (hist[t.sym] || []).filter((p) => p.t >= start && p.t <= end && p.c > 0);
+  const series = pts.map((p) => valuePct(lv, p.c, p.t)).filter((v) => v != null);
+  series.push(currentPct);
+  const highPct = Math.max(0, ...series);
+  const lowPct = Math.min(0, ...series);
+  const last5 = series.slice(-5);
+  return { currentPct, highPct, lowPct, last5, hasHist: pts.length > 0 };
+}
+function LevelsChart({ T, trades, hist }) {
+  const [ref, w] = useWidth();
+  const [hover, setHover] = useState(null);
+  const W = w || 900;
+  const rows = useMemo(() => trades.map((t) => ({ t, ...levelsFor(t, hist) })).sort((a, b) => b.currentPct - a.currentPct), [trades, hist]);
+  const axisMax = useMemo(() => clamp(Math.max(25, ...rows.map((r) => Math.max(Math.abs(r.highPct), Math.abs(r.lowPct), Math.abs(r.currentPct)))), 25, 400), [rows]);
+  const laneW = clamp(W / Math.max(1, rows.length), 60, 150);
+  const svgW = Math.max(W, rows.length * laneW);
+  const H = w < 620 ? 380 : 440;
+  const padT = 26, padB = 34;
+  const yMid = padT + (H - padT - padB) / 2;
+  const y = (v) => padT + ((axisMax - clamp(v, -axisMax, axisMax)) / (2 * axisMax)) * (H - padT - padB);
+  const anyHist = rows.some((r) => r.hasHist);
+
+  return (
+    <div style={card(T)}>
+      {chartHead(T, "Levels — entry, lifetime high & current", `${rows.length} trades · % vs purchase · ▲ lifetime high · bar = last 5 days · dot = now`)}
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 10, color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>
+        <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: T.success, marginRight: 5, verticalAlign: "middle" }} />up vs buy</span>
+        <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: T.danger, marginRight: 5, verticalAlign: "middle" }} />down vs buy</span>
+        <span>▲ lifetime high · ▬ last 5 days · — purchase (0%)</span>
+      </div>
+      <div ref={ref} style={{ position: "relative", width: "100%", overflowX: svgW > W ? "auto" : "visible" }}>
+        {W > 0 && (
+          <svg width={svgW} height={H} viewBox={`0 0 ${svgW} ${H}`} style={{ display: "block" }} onMouseLeave={() => setHover(null)}>
+            <GlowDefs id="lvl" T={T} />
+            <line x1={0} y1={yMid} x2={svgW} y2={yMid} stroke={T.borderActive} strokeWidth="1" strokeDasharray="3 5" />
+            <text x={4} y={yMid - 4} fontSize="9" fill={T.textDim} fontFamily={T.fontMono}>0% · buy</text>
+            <text x={4} y={padT + 3} fontSize="9" fill={T.success} fontFamily={T.fontMono}>+{Math.round(axisMax)}%</text>
+            <text x={4} y={H - padB + 10} fontSize="9" fill={T.danger} fontFamily={T.fontMono}>−{Math.round(axisMax)}%</text>
+            {rows.map((r, i) => {
+              const cx = i * laneW + laneW / 2;
+              const col = r.currentPct >= 0 ? T.success : T.danger;
+              const hi = y(r.highPct), lo = y(r.lowPct), cur = y(r.currentPct);
+              const l5 = r.last5.length ? r.last5 : [r.currentPct];
+              const l5hi = y(Math.max(...l5)), l5lo = y(Math.min(...l5));
+              return (
+                <g key={r.t.id} style={{ cursor: "pointer" }}
+                  onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: { ...r.t, pnl: r.t.pnl, pnlPct: r.currentPct } }); }}
+                  onMouseLeave={() => setHover(null)}>
+                  {i > 0 && <line x1={i * laneW} y1={padT - 6} x2={i * laneW} y2={H - padB + 8} stroke={T.border} strokeWidth="1" opacity="0.3" />}
+                  {/* lifetime range (faint) */}
+                  <line x1={cx} y1={hi} x2={cx} y2={lo} stroke={col} strokeWidth="2" opacity="0.22" />
+                  {/* last-5-day bar */}
+                  <rect x={cx - 7} y={Math.min(l5hi, l5lo)} width={14} height={Math.max(3, Math.abs(l5lo - l5hi))} rx={4} fill={col} opacity="0.3" />
+                  {/* lifetime-high marker */}
+                  <text x={cx} y={hi - 4} textAnchor="middle" fontSize="10" fill={T.success} fontFamily={T.fontMono}>▲</text>
+                  {/* entry tick at baseline */}
+                  <line x1={cx - 8} y1={yMid} x2={cx + 8} y2={yMid} stroke={T.textMuted} strokeWidth="2" />
+                  {/* current dot */}
+                  <circle cx={cx} cy={cur} r="6" fill={col} stroke={T.surface} strokeWidth="1.5" filter="url(#lvl-glow)" />
+                  <text x={cx} y={cur + (r.currentPct >= 0 ? -11 : 18)} textAnchor="middle" fontSize="10" fontWeight="700" fill={col} fontFamily={T.fontMono}>{pctTxt(r.currentPct)}</text>
+                  <text x={cx} y={H - padB + 24} textAnchor="middle" fontSize="10" fontWeight="700" fill={T.text} fontFamily={T.fontMono}>{r.t.sym}</text>
+                </g>
+              );
+            })}
+          </svg>
+        )}
+        <HoverCard T={T} hover={hover} containerW={W} />
+      </div>
+      {!anyHist && <p style={{ margin: "8px 0 0", color: T.textMuted, fontSize: 11, fontFamily: T.fontMono }}>Lifetime high / last-5-day use daily price history; showing entry → current until history loads.</p>}
+    </div>
+  );
+}
+
 // ── empty state ───────────────────────────────────────────────────────────────
 function Empty({ T }) {
   return (
@@ -443,7 +543,7 @@ function Empty({ T }) {
 // ════════════════════════════════════════════════════════════════════════════
 // Shell — quick-switch sub-nav + "View all"
 // ════════════════════════════════════════════════════════════════════════════
-const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "all", label: "View all" }];
+const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "levels", label: "Levels" }, { id: "all", label: "View all" }];
 
 export default function ChartsView() {
   const { T, isMobile } = useTheme();
@@ -466,12 +566,27 @@ export default function ChartsView() {
     return out.filter((t) => t.sym && Number.isFinite(t.pnl));
   }, [ccPos, ccClosed, optPos, optClosed, ccLive, optLive]);
 
-  return <ChartsBoard T={T} isMobile={isMobile} trades={trades} loading={ccLoading || optLoading} brokerAccts={brokerAccts} />;
+  // Daily price history per symbol — powers the Levels chart (lifetime high,
+  // last-5-day range). Fetched once per symbol, deduped, best-effort.
+  const [hist, setHist] = useState({});
+  const symKey = useMemo(() => [...new Set(trades.map((t) => t.sym))].sort().join(","), [trades]);
+  useEffect(() => {
+    const syms = symKey ? symKey.split(",") : [];
+    const need = syms.filter((s) => s && !hist[s]);
+    if (!need.length) return;
+    let cancelled = false;
+    Promise.all(need.map((s) => getPriceHistory(s, "6M").then((r) => [s, r?.points || []]).catch(() => [s, []])))
+      .then((pairs) => { if (!cancelled) setHist((h) => { const n = { ...h }; for (const [s, pts] of pairs) n[s] = pts; return n; }); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symKey]);
+
+  return <ChartsBoard T={T} isMobile={isMobile} trades={trades} loading={ccLoading || optLoading} brokerAccts={brokerAccts} hist={hist} />;
 }
 
 // Presentational board (filters + view switching + charts) — data-free so it can
 // be rendered/verified with any trade array.
-export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial }) {
+export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = {}, initial }) {
   const [view, setView] = useState(initial?.view ?? "network");
   const [acctF, setAcctF] = useState(initial?.acct ?? "all");  // all | <acct tag>
   const [activityF, setActivityF] = useState(initial?.activity ?? "all");  // all | working | closed
@@ -573,10 +688,12 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial
           <NetworkChart T={T} trades={shown} stats={stats} />
           <FlowChart T={T} trades={shown} />
           <LanesChart T={T} trades={shown} />
+          <LevelsChart T={T} trades={shown} hist={hist} />
         </div>
       ) : view === "network" ? <NetworkChart T={T} trades={shown} stats={stats} />
         : view === "flow" ? <FlowChart T={T} trades={shown} />
-        : <LanesChart T={T} trades={shown} />}
+        : view === "lanes" ? <LanesChart T={T} trades={shown} />
+        : <LevelsChart T={T} trades={shown} hist={hist} />}
     </div>
   );
 }
