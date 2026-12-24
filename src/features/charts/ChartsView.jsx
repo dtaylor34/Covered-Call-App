@@ -60,9 +60,11 @@ function pack(o) {
     id: o.id, kind: o.kind, sym: o.sym, label: o.label, status: o.status, value: o.value,
     days: o.days, dte: o.dte, acct: o.acct, year: o.year, hasStock: o.hasStock,
     comp: {
-      all: { pnl: o.allPnl, pct: pc(o.allPnl, o.allBase) },
-      premium: { pnl: o.premPnl, pct: pc(o.premPnl, o.premBase) },
-      stock: { pnl: o.stockPnl, pct: pc(o.stockPnl, o.stockBase) },
+      // `value` is per-metric so a node's size/label matches the selected Data view
+      // (e.g. Premium shows the premium amount, not the full stock notional).
+      all: { pnl: o.allPnl, pct: pc(o.allPnl, o.allBase), value: o.value },
+      premium: { pnl: o.premPnl, pct: pc(o.premPnl, o.premBase), value: o.valPremium ?? o.value },
+      stock: { pnl: o.stockPnl, pct: pc(o.stockPnl, o.stockBase), value: o.valStock ?? o.value },
     },
     pnl: o.allPnl, pnlPct: pc(o.allPnl, o.allBase),
   };
@@ -73,7 +75,8 @@ function ccOpenTrade(p, live) {
   const has = c.hasCostBasis;
   return pack({
     id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open",
-    value: Math.abs(c.marketValue) || Math.abs(c.premium) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null),
+    value: Math.abs(c.marketValue) || Math.abs(c.premium) || 1, valPremium: Math.abs(c.premium) || 1, valStock: Math.abs(c.marketValue) || 1,
+    days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null),
     allPnl: has ? c.close : c.kept, allBase: has ? Math.abs(c.shareCost) : Math.abs(c.premium),
     premPnl: c.kept, premBase: Math.abs(c.premium),
     stockPnl: has ? c.stockPL : 0, stockBase: Math.abs(c.shareCost), hasStock: has,
@@ -88,7 +91,8 @@ function ccClosedTrade(r, i) {
   const stockBase = Math.abs((Number(r.fillStock) || 0) * shares) || 1;
   return pack({
     id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed",
-    value: (called ? stockBase : 0) || Math.abs(premium) || 1, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
+    value: (called ? stockBase : 0) || Math.abs(premium) || 1, valPremium: Math.abs(premium) || 1, valStock: stockBase,
+    days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs),
     allPnl: premPnl + stockPnl, allBase: called ? stockBase : Math.abs(premium),
     premPnl, premBase: Math.abs(premium),
     stockPnl, stockBase, hasStock: called,
@@ -459,12 +463,12 @@ export default function ChartsView() {
 
 // Presentational board (filters + view switching + charts) — data-free so it can
 // be rendered/verified with any trade array.
-export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts }) {
-  const [view, setView] = useState("network");
-  const [typeF, setTypeF] = useState("all");  // all | working | closed | acct:<tag>
-  const [yearF, setYearF] = useState("all");  // all | <year>
-  const [dataF, setDataF] = useState("all");  // all (premium+stock) | premium | stock
-  const [profitF, setProfitF] = useState("all");  // all | profit | loss
+export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, initial }) {
+  const [view, setView] = useState(initial?.view ?? "network");
+  const [typeF, setTypeF] = useState(initial?.type ?? "all");  // all | working | closed | acct:<tag>
+  const [yearF, setYearF] = useState(initial?.year ?? "all");  // all | <year>
+  const [dataF, setDataF] = useState(initial?.data ?? "all");  // all (premium+stock) | premium | stock
+  const [profitF, setProfitF] = useState(initial?.profit ?? "all");  // all | profit | loss
   const acctLabel = (tag) => { const a = (brokerAccts || []).find((x) => String(x.accountId || "").slice(-4) === tag); return a?.label || `··${tag}`; };
 
   // Filter option lists come from ALL trades (so they don't vanish while filtering).
@@ -480,8 +484,9 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts }) {
       if (dataF === "stock" && !t.hasStock) return false;  // only trades with a stock leg
       return true;
     })
-    // Re-point pnl/pnlPct to the chosen P&L component so every chart follows it.
-    .map((t) => (dataF === "all" ? t : { ...t, pnl: t.comp[dataF].pnl, pnlPct: t.comp[dataF].pct }))
+    // Re-point pnl/pnlPct/value to the chosen P&L component so every chart follows
+    // it (incl. bubble size — Premium shows the premium amount, not stock notional).
+    .map((t) => (dataF === "all" ? t : { ...t, pnl: t.comp[dataF].pnl, pnlPct: t.comp[dataF].pct, value: t.comp[dataF].value }))
     // Profit/loss filter keys off the resolved (metric-selected) P&L.
     .filter((t) => (profitF === "profit" ? t.pnl > 0 : profitF === "loss" ? t.pnl < 0 : true)),
   [trades, typeF, yearF, dataF, profitF]);
