@@ -403,7 +403,10 @@ export default function Dashboard() {
         {/* Charts product — full-page trade visualizations over ALL positions (own sub-nav) */}
         {isCharts && (
           <Suspense fallback={<div style={{ color: T.textDim, padding: 24, fontFamily: T.fontMono, fontSize: 13 }}>Loading charts…</div>}>
-            <ChartsView />
+            <ChartsView onViewSource={(trade) => {
+              if (trade?.kind === "opt") { setAppMode("options"); setActiveTab("working"); }
+              else { setAppMode("coveredCalls"); setActiveTab("working2"); }
+            }} />
           </Suspense>
         )}
 

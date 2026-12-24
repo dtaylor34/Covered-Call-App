@@ -481,11 +481,13 @@ function levelsFor(t, hist, metric) {
   const last5 = series.slice(-5);
   return { currentPct, highPct, lowPct, last5, hasHist: pts.length > 0 };
 }
-function LevelsChart({ T, trades, hist, metric = "all" }) {
+function LevelsChart({ T, trades, hist, metric = "all", onViewSource, initialFocusId = null }) {
   const [ref, w] = useWidth();
   const [hover, setHover] = useState(null);
+  const [focusId, setFocusId] = useState(initialFocusId);
   const W = w || 900;
   const rows = useMemo(() => trades.map((t) => ({ t, ...levelsFor(t, hist, metric) })).sort((a, b) => b.currentPct - a.currentPct), [trades, hist, metric]);
+  const focused = rows.find((r) => r.t.id === focusId) || null;
   const axisMax = useMemo(() => clamp(Math.max(25, ...rows.map((r) => Math.max(Math.abs(r.highPct), Math.abs(r.lowPct), Math.abs(r.currentPct)))), 25, 400), [rows]);
   const laneW = clamp(W / Math.max(1, rows.length), 60, 150);
   const svgW = Math.max(W, rows.length * laneW);
@@ -502,6 +504,7 @@ function LevelsChart({ T, trades, hist, metric = "all" }) {
         <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: T.success, marginRight: 5, verticalAlign: "middle" }} />up vs buy</span>
         <span><span style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: T.danger, marginRight: 5, verticalAlign: "middle" }} />down vs buy</span>
         <span>▲ lifetime high · ▬ last 5 days · — purchase (0%)</span>
+        <span style={{ color: T.textMuted }}>· click a column to focus</span>
       </div>
       <div ref={ref} style={{ position: "relative", width: "100%", overflowX: svgW > W ? "auto" : "visible" }}>
         {W > 0 && (
@@ -524,15 +527,23 @@ function LevelsChart({ T, trades, hist, metric = "all" }) {
               const itmCC = lv && lv.kind === "cc" && lv.itm;
               const buybackPct = itmCC && lv.premium > 0 ? (lv.buyback / lv.premium) * 100 : 0;
               const bbY = y(-clamp(buybackPct, 0, axisMax));
+              const isFocus = focusId === r.t.id;
+              const dim = focusId && !isFocus;
               return (
-                <g key={r.t.id} style={{ cursor: "pointer" }}
+                <g key={r.t.id} style={{ cursor: "pointer" }} opacity={dim ? 0.22 : 1}
+                  onClick={() => setFocusId(isFocus ? null : r.t.id)}
                   onMouseMove={(e) => { const b = ref.current.getBoundingClientRect(); setHover({ x: e.clientX - b.left, y: e.clientY - b.top, t: r.t }); }}
                   onMouseLeave={() => setHover(null)}>
                   {i > 0 && <line x1={i * laneW} y1={padT - 6} x2={i * laneW} y2={H - padB + 8} stroke={T.border} strokeWidth="1" opacity="0.3" />}
+                  {/* focus highlight column */}
+                  {isFocus && <rect x={cx - laneW / 2 + 2} y={padT - 8} width={laneW - 4} height={H - padT - padB + 16} rx={8} fill={T.accent} opacity="0.06" stroke={`${T.accent}55`} />}
                   {/* lifetime range (faint) */}
                   <line x1={cx} y1={hi} x2={cx} y2={lo} stroke={col} strokeWidth="2" opacity="0.22" />
                   {/* lifetime-high marker */}
                   <text x={cx} y={hi - 4} textAnchor="middle" fontSize="10" fill={T.success} fontFamily={T.fontMono}>▲</text>
+                  {/* on-chart callouts for the focused column (if room) */}
+                  {isFocus && <text x={cx + 12} y={hi + 1} fontSize="9.5" fill={T.success} fontFamily={T.fontMono}>high {pctTxt(r.highPct)}</text>}
+                  {isFocus && <text x={cx + 12} y={yMid - 3} fontSize="9.5" fill={T.textDim} fontFamily={T.fontMono}>buy (0%)</text>}
                   {itmCC ? (<>
                     {/* solid red bar below the line = cost to buy it back */}
                     <rect x={cx - 6} y={yMid} width={12} height={Math.max(3, bbY - yMid)} rx={5} fill={T.danger} opacity="0.92" filter="url(#lvl-glow)" />
@@ -556,7 +567,51 @@ function LevelsChart({ T, trades, hist, metric = "all" }) {
         )}
         <HoverCard T={T} hover={hover} containerW={W} />
       </div>
+      {focused && <FocusCallout T={T} r={focused} onClose={() => setFocusId(null)} onViewSource={onViewSource} />}
       {!anyHist && <p style={{ margin: "8px 0 0", color: T.textMuted, fontSize: 11, fontFamily: T.fontMono }}>Lifetime high / last-5-day use daily price history; showing entry → current until history loads.</p>}
+    </div>
+  );
+}
+
+// Focused-trade callout: all the key numbers + a link into the working trade.
+function FocusCallout({ T, r, onClose, onViewSource }) {
+  const t = r.t, lv = t.lv;
+  const col = t.pnl >= 0 ? T.success : T.danger;
+  const itmCC = lv && lv.kind === "cc" && lv.itm;
+  const buybackPct = itmCC && lv.premium > 0 ? (lv.buyback / lv.premium) * 100 : 0;
+  const l5 = r.last5.length ? r.last5 : [r.currentPct];
+  const stat = (k, v, c) => (
+    <div style={{ display: "grid", gap: 2, minWidth: 0 }}>
+      <span style={{ color: T.textMuted, fontSize: 9.5, fontWeight: 700, letterSpacing: 0.8, fontFamily: T.fontMono }}>{k}</span>
+      <span style={{ color: c || T.text, fontSize: 14, fontWeight: 700, fontFamily: T.fontMono }}>{v}</span>
+    </div>
+  );
+  const dest = t.kind === "opt" ? "Options" : "Working 2";
+  return (
+    <div style={{ marginTop: 14, borderRadius: 10, border: `1px solid ${col}55`, background: T.surface, padding: 14, boxShadow: `0 0 0 1px ${col}18` }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+          <h4 style={{ margin: 0, color: T.text, fontFamily: T.fontDisplay, fontSize: 16, fontWeight: 800 }}>{t.sym}</h4>
+          <span style={{ color: T.textDim, fontSize: 12, fontFamily: T.fontMono }}>{t.type} · {t.status === "open" ? "ACTIVE" : "CLOSED"}{t.acct ? ` · ··${t.acct}` : ""}</span>
+        </div>
+        <button onClick={onClose} aria-label="Close focus" style={{ border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, borderRadius: 6, padding: "3px 9px", fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>✕ Close</button>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: 12 }}>
+        {stat("CURRENT", pctTxt(r.currentPct), col)}
+        {stat("P&L", signed(t.pnl), col)}
+        {stat("LIFETIME HIGH", pctTxt(r.highPct), T.success)}
+        {stat("LAST 5-DAY", `${pctTxt(Math.min(...l5))} → ${pctTxt(Math.max(...l5))}`)}
+        {stat("VALUE", abbr(t.value))}
+        {t.days != null && stat("HELD", `${t.days}d`)}
+        {t.status === "open" && t.dte != null && stat("DTE", `${t.dte}d`)}
+        {itmCC && stat("BUY BACK", `${Math.round(buybackPct)}%`, T.danger)}
+      </div>
+      {itmCC && <p style={{ margin: "10px 0 0", color: T.danger, fontSize: 11.5, fontFamily: T.fontMono, lineHeight: 1.5 }}>⚠ In the money — you'd pay ~{Math.round(buybackPct)}% of the premium received to buy the call back, or let the shares be called away.</p>}
+      {onViewSource && (
+        <div style={{ marginTop: 12, display: "flex", justifyContent: "flex-end" }}>
+          <button onClick={() => onViewSource(t)} style={{ border: `1px solid ${T.accent}`, background: T.accent, color: "#0A0A0A", borderRadius: 8, padding: "8px 14px", fontFamily: T.fontMono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>View source in {dest} →</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -577,7 +632,7 @@ function Empty({ T }) {
 // ════════════════════════════════════════════════════════════════════════════
 const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "levels", label: "Levels" }, { id: "all", label: "View all" }];
 
-export default function ChartsView() {
+export default function ChartsView({ onViewSource }) {
   const { T, isMobile } = useTheme();
   const { positions: ccPos, closed: ccClosed, loading: ccLoading } = usePositions();
   const { positions: optPos, closed: optClosed, loading: optLoading } = useOptionPositions();
@@ -613,12 +668,12 @@ export default function ChartsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symKey]);
 
-  return <ChartsBoard T={T} isMobile={isMobile} trades={trades} loading={ccLoading || optLoading} brokerAccts={brokerAccts} hist={hist} />;
+  return <ChartsBoard T={T} isMobile={isMobile} trades={trades} loading={ccLoading || optLoading} brokerAccts={brokerAccts} hist={hist} onViewSource={onViewSource} />;
 }
 
 // Presentational board (filters + view switching + charts) — data-free so it can
 // be rendered/verified with any trade array.
-export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = {}, initial }) {
+export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = {}, initial, onViewSource }) {
   const [view, setView] = useState(initial?.view ?? "network");
   const [acctF, setAcctF] = useState(initial?.acct ?? "all");  // all | <acct tag>
   const [activityF, setActivityF] = useState(initial?.activity ?? "all");  // all | working | closed
@@ -720,12 +775,12 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
           <NetworkChart T={T} trades={shown} stats={stats} />
           <FlowChart T={T} trades={shown} />
           <LanesChart T={T} trades={shown} />
-          <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} />
+          <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} onViewSource={onViewSource} />
         </div>
       ) : view === "network" ? <NetworkChart T={T} trades={shown} stats={stats} />
         : view === "flow" ? <FlowChart T={T} trades={shown} />
         : view === "lanes" ? <LanesChart T={T} trades={shown} />
-        : <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} />}
+        : <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} onViewSource={onViewSource} />}
     </div>
   );
 }
