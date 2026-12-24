@@ -326,7 +326,7 @@ export default function Dashboard() {
           scrollbarWidth: "none",
           msOverflowStyle: "none",
         }}>
-          {(isOptions ? TABS.flatMap((t) => (t.id === "risk" ? [t, { id: "projections", label: "Projections", icon: "📈", feature: "projections" }, { id: "strategies", label: "Strategies", icon: "🧩", feature: "strategies" }, { id: "backtest", label: "Backtest", icon: "📉", feature: "backtest" }] : [t])) : TABS.flatMap((t) => (t.id === "working" ? [t, { id: "working2", label: "Working 2", icon: "🧪", feature: "working" }, { id: "projections", label: "Projections", icon: "📈", feature: "projections" }] : [t]))).map((tab) => {
+          {(isOptions ? TABS.flatMap((t) => (t.id === "working" ? [t, { id: "working2", label: "Working 2", icon: "🧪", feature: "working" }] : t.id === "risk" ? [t, { id: "projections", label: "Projections", icon: "📈", feature: "projections" }, { id: "strategies", label: "Strategies", icon: "🧩", feature: "strategies" }, { id: "backtest", label: "Backtest", icon: "📉", feature: "backtest" }] : [t])) : TABS.flatMap((t) => (t.id === "working" ? [t, { id: "working2", label: "Working 2", icon: "🧪", feature: "working" }, { id: "projections", label: "Projections", icon: "📈", feature: "projections" }] : [t]))).map((tab) => {
             const isTabActive = activeTab === tab.id;
             const isLocked = !canAccess(tab.feature);
             return (

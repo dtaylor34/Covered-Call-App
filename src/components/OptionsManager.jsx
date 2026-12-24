@@ -17,6 +17,7 @@ import ProfileTab from "./ProfileTab";
 import APITab from "./APITab";
 import OptionsDashboard from "./OptionsDashboard";
 import OptionsWorkingTab from "./OptionsWorkingTab";
+import OptionsWorkingTab2 from "./OptionsWorkingTab2";
 import OptionsHistoryTab from "./OptionsHistoryTab";
 import OptionsRiskTab from "./OptionsRiskTab";
 import OptionsProjectionsTab from "./OptionsProjectionsTab";
@@ -64,6 +65,9 @@ export default function OptionsManager({ activeTab, activePosition }) {
 
       {/* Working (options positions) — built out */}
       {panel("working", <OptionsWorkingTab />)}
+
+      {/* Working 2 — redesigned layout over the same options data */}
+      {panel("working2", <OptionsWorkingTab2 />)}
 
       {/* History (closed options + monthly P&L) — built out */}
       {panel("history", <OptionsHistoryTab />)}
