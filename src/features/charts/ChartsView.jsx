@@ -17,6 +17,7 @@ import { usePositions } from "../../hooks/usePositions";
 import { useOptionPositions } from "../../hooks/useOptionPositions";
 import { useLivePortfolio } from "../../hooks/useLivePortfolio";
 import { useOptionLive } from "../../hooks/useOptionLive";
+import { useBrokerConnection } from "../../hooks/useBrokerConnection";
 import { positionCalcs } from "../../lib/coveredCallMath";
 import { optionCalcs, closedOptionPnL, optType } from "../../lib/optionsMath";
 
@@ -30,6 +31,9 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const expMs = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(iso + "T00:00:00").getTime() : null);
 const dteOf = (iso) => { const ms = expMs(iso); return ms == null ? null : Math.round((ms - now) / DAY); };
 const heldDays = (openedMs, closedMs) => { if (!openedMs) return null; return Math.max(1, Math.round(((closedMs || now) - openedMs) / DAY)); };
+// Year a trade belongs to — by expiration (so future-dated options land in future
+// years), falling back to the close/open date when there's no expiry.
+const yearOf = (expiry, openedMs, closedMs) => { const ms = expMs(expiry) || closedMs || openedMs; return ms ? new Date(ms).getFullYear() : null; };
 const easeIO = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
 // Catmull-Rom → cubic bezier smoothing of [x,y] points.
@@ -51,26 +55,26 @@ function ccOpenTrade(p, live) {
   const c = positionCalcs(m);
   const pnl = c.hasCostBasis ? c.close : c.kept;
   const base = (c.hasCostBasis ? Math.abs(c.shareCost) : Math.abs(c.premium)) || 1;
-  return { id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: Math.abs(c.marketValue) || Math.abs(c.premium) || base, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry) };
+  return { id: `cc-${p.id}`, kind: "cc", sym: p.sym, label: `${p.sym} $${p.strike} C`, status: "open", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: Math.abs(c.marketValue) || Math.abs(c.premium) || base, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null) };
 }
 function ccClosedTrade(r, i) {
   const shares = (r.contracts || 1) * 100;
   const premium = (Number(r.fillCall) || 0) * shares;
   const pnl = r.how === "bought" ? premium - (Number(r.buyback) || 0) * shares : r.how === "expired" ? premium : (Number(r.stockGain) || 0) + premium;
   const base = Math.abs((Number(r.fillStock) || 0) * shares) || Math.abs(premium) || 1;
-  return { id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null };
+  return { id: `ccx-${r.id || i}`, kind: "cc", sym: r.sym, label: `${r.sym} $${r.strike} C`, status: "closed", pnl, pnlPct: clamp((pnl / base) * 100, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs) };
 }
 function optOpenTrade(p, live) {
   const m = { ...p, ...(live[p.id] || {}) };
   const c = optionCalcs(m);
   const t = optType(p) === "PUT" ? "P" : "C";
-  return { id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open", pnl: c.pl, pnlPct: clamp(c.plPct, -100, 100), value: Math.abs(c.value) || Math.abs(c.cost) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry) };
+  return { id: `opt-${p.id}`, kind: "opt", sym: p.sym, label: `${p.sym} $${p.strike} ${t}`, status: "open", pnl: c.pl, pnlPct: clamp(c.plPct, -100, 100), value: Math.abs(c.value) || Math.abs(c.cost) || 1, days: heldDays(p.openedAtMs, null), dte: dteOf(p.expiry), acct: p.acct || null, year: yearOf(p.expiry, p.openedAtMs, null) };
 }
 function optClosedTrade(r, i) {
   const c = closedOptionPnL(r);
   const base = Math.abs(c.entryVal || 0) || 1;
   const t = String(r.type || "CALL").toUpperCase() === "PUT" ? "P" : "C";
-  return { id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", pnl: c.pl || 0, pnlPct: clamp(c.pl != null ? (c.pl / base) * 100 : 0, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null };
+  return { id: `optx-${r.id || i}`, kind: "opt", sym: r.sym, label: `${r.sym} $${r.strike} ${t}`, status: "closed", pnl: c.pl || 0, pnlPct: clamp(c.pl != null ? (c.pl / base) * 100 : 0, -100, 100), value: base, days: heldDays(r.openedAtMs, r.closedOnMs), dte: null, acct: r.acct || null, year: yearOf(r.expiry, r.openedAtMs, r.closedOnMs) };
 }
 
 // ── measure container width ───────────────────────────────────────────────────
@@ -395,11 +399,11 @@ const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" 
 
 export default function ChartsView() {
   const { T, isMobile } = useTheme();
-  const [view, setView] = useState("network");
   const { positions: ccPos, closed: ccClosed, loading: ccLoading } = usePositions();
   const { positions: optPos, closed: optClosed, loading: optLoading } = useOptionPositions();
   const { live: ccLive } = useLivePortfolio(ccPos);
   const { live: optLive } = useOptionLive(optPos);
+  const { accounts: brokerAccts } = useBrokerConnection();
 
   const trades = useMemo(() => {
     const out = [];
@@ -410,16 +414,42 @@ export default function ChartsView() {
     return out.filter((t) => t.sym && Number.isFinite(t.pnl));
   }, [ccPos, ccClosed, optPos, optClosed, ccLive, optLive]);
 
-  const loading = ccLoading || optLoading;
+  return <ChartsBoard T={T} isMobile={isMobile} trades={trades} loading={ccLoading || optLoading} brokerAccts={brokerAccts} />;
+}
+
+// Presentational board (filters + view switching + charts) — data-free so it can
+// be rendered/verified with any trade array.
+export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts }) {
+  const [view, setView] = useState("network");
+  const [typeF, setTypeF] = useState("all");  // all | working | closed | acct:<tag>
+  const [yearF, setYearF] = useState("all");  // all | <year>
+  const acctLabel = (tag) => { const a = (brokerAccts || []).find((x) => String(x.accountId || "").slice(-4) === tag); return a?.label || `··${tag}`; };
+
+  // Filter option lists come from ALL trades (so they don't vanish while filtering).
+  const accounts = useMemo(() => [...new Set(trades.map((t) => t.acct).filter(Boolean))].sort(), [trades]);
+  const years = useMemo(() => [...new Set(trades.map((t) => t.year).filter(Boolean))].sort((a, b) => b - a), [trades]);
+
+  const shown = useMemo(() => trades.filter((t) => {
+    if (yearF !== "all" && String(t.year) !== yearF) return false;
+    if (typeF === "working") return t.status === "open";
+    if (typeF === "closed") return t.status === "closed";
+    if (typeF.startsWith("acct:")) return t.acct === typeF.slice(5);
+    return true;
+  }), [trades, typeF, yearF]);
+
   const stats = useMemo(() => {
-    const net = trades.reduce((a, t) => a + t.pnl, 0);
-    const winners = trades.filter((t) => t.pnl > 0).length;
-    const open = trades.filter((t) => t.status === "open").length;
-    const value = trades.reduce((a, t) => a + (t.value || 0), 0);
-    return { net, winners, losers: trades.length - winners, open, closed: trades.length - open, total: trades.length, value };
-  }, [trades]);
+    const net = shown.reduce((a, t) => a + t.pnl, 0);
+    const winners = shown.filter((t) => t.pnl > 0).length;
+    const open = shown.filter((t) => t.status === "open").length;
+    const value = shown.reduce((a, t) => a + (t.value || 0), 0);
+    return { net, winners, losers: shown.length - winners, open, closed: shown.length - open, total: shown.length, value };
+  }, [shown]);
 
   const btn = (active) => ({ padding: isMobile ? "7px 12px" : "8px 16px", borderRadius: 8, border: `1px solid ${active ? T.accent : T.border}`, cursor: "pointer", background: active ? T.accent : "transparent", color: active ? "#0A0A0A" : T.textDim, fontFamily: T.fontMono, fontSize: 12, fontWeight: 700, whiteSpace: "nowrap" });
+  const fbtn = (active) => ({ padding: "5px 11px", borderRadius: 7, border: `1px solid ${active ? T.accent : T.border}`, cursor: "pointer", background: active ? T.accentDim : "transparent", color: active ? T.accent : T.textDim, fontFamily: T.fontMono, fontSize: 11, fontWeight: 700, whiteSpace: "nowrap" });
+
+  const typeOpts = [{ id: "all", label: "All" }, { id: "working", label: "Working" }, { id: "closed", label: "Closed" }, ...accounts.map((a) => ({ id: `acct:${a}`, label: acctLabel(a) }))];
+  const yearOpts = [{ id: "all", label: "All" }, ...years.map((y) => ({ id: String(y), label: String(y) }))];
 
   return (
     <div style={{ maxWidth: 1100, margin: "0 auto", display: "grid", gap: 16, fontVariantNumeric: "tabular-nums" }}>
@@ -442,19 +472,36 @@ export default function ChartsView() {
         {VIEWS.map((v) => <button key={v.id} role="tab" aria-selected={view === v.id} onClick={() => setView(v.id)} style={btn(view === v.id)}>{v.label}</button>)}
       </div>
 
+      {/* Filters: Type (All / Working / Closed / per-account) + Year — dropdowns */}
+      {!loading && trades.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", padding: "10px 12px", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12 }}>
+          <Dropdown T={T} label="TYPE" value={typeF} options={typeOpts} onChange={setTypeF} />
+          <Dropdown T={T} label="YEAR" value={yearF} options={yearOpts} onChange={setYearF} />
+          {(typeF !== "all" || yearF !== "all") && (
+            <button onClick={() => { setTypeF("all"); setYearF("all"); }} style={{ padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background: "transparent", color: T.textDim, fontFamily: T.fontMono, fontSize: 11, cursor: "pointer" }}>Clear</button>
+          )}
+          <span style={{ marginLeft: "auto", color: T.textDim, fontSize: 11, fontFamily: T.fontMono }}>{shown.length} of {trades.length} trades</span>
+        </div>
+      )}
+
       {loading ? (
         <div style={{ ...card(T), color: T.textDim }}>Loading trades…</div>
       ) : trades.length === 0 ? (
         <Empty T={T} />
+      ) : shown.length === 0 ? (
+        <div style={{ ...card(T), textAlign: "center", padding: "40px 20px" }}>
+          <div style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 15, marginBottom: 6 }}>No trades match these filters</div>
+          <button onClick={() => { setTypeF("all"); setYearF("all"); }} style={{ ...fbtn(false), marginTop: 6 }}>Clear filters</button>
+        </div>
       ) : view === "all" ? (
         <div style={{ display: "grid", gap: 16 }}>
-          <NetworkChart T={T} trades={trades} stats={stats} />
-          <FlowChart T={T} trades={trades} />
-          <LanesChart T={T} trades={trades} />
+          <NetworkChart T={T} trades={shown} stats={stats} />
+          <FlowChart T={T} trades={shown} />
+          <LanesChart T={T} trades={shown} />
         </div>
-      ) : view === "network" ? <NetworkChart T={T} trades={trades} stats={stats} />
-        : view === "flow" ? <FlowChart T={T} trades={trades} />
-        : <LanesChart T={T} trades={trades} />}
+      ) : view === "network" ? <NetworkChart T={T} trades={shown} stats={stats} />
+        : view === "flow" ? <FlowChart T={T} trades={shown} />
+        : <LanesChart T={T} trades={shown} />}
     </div>
   );
 }
@@ -464,6 +511,37 @@ function Stat({ T, label, value, color }) {
     <div style={{ display: "grid", gap: 2 }}>
       <span style={{ color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontMono }}>{label}</span>
       <span style={{ color: color || T.text, fontSize: 18, fontWeight: 800, fontFamily: T.fontMono }}>{value}</span>
+    </div>
+  );
+}
+
+// Labeled dropdown — shows the current selection inline; opens a menu to pick.
+function Dropdown({ T, label, value, options, onChange }) {
+  const [open, setOpen] = useState(false);
+  const cur = options.find((o) => o.id === value) || options[0];
+  return (
+    <div style={{ position: "relative" }}>
+      <button onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open}
+        style={{ display: "inline-flex", alignItems: "center", gap: 10, justifyContent: "space-between", minWidth: 160, padding: "8px 12px", borderRadius: 8, border: `1px solid ${open ? T.accent : T.border}`, background: T.card, cursor: "pointer", fontFamily: T.fontMono }}>
+        <span style={{ display: "inline-flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
+          <span style={{ color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>{label}</span>
+          <span style={{ color: T.text, fontSize: 12.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cur?.label}</span>
+        </span>
+        <span style={{ color: T.textDim, fontSize: 10, transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}>▾</span>
+      </button>
+      {open && (
+        <>
+          <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
+          <div role="listbox" style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 41, minWidth: 190, maxHeight: 300, overflowY: "auto", background: T.surface, border: `1px solid ${T.borderActive}`, borderRadius: 10, padding: 4, boxShadow: "0 16px 44px rgba(0,0,0,0.6)" }}>
+            {options.map((o) => (
+              <button key={o.id} role="option" aria-selected={o.id === value} onClick={() => { onChange(o.id); setOpen(false); }}
+                style={{ display: "flex", width: "100%", boxSizing: "border-box", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "8px 10px", borderRadius: 7, border: "none", cursor: "pointer", background: o.id === value ? T.accentDim : "transparent", color: o.id === value ? T.accent : T.text, fontFamily: T.fontMono, fontSize: 12, fontWeight: o.id === value ? 700 : 500, textAlign: "left" }}>
+                <span>{o.label}</span>{o.id === value && <span>✓</span>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }
