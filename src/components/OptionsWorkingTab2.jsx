@@ -310,6 +310,16 @@ function TradeDetails({ T, r, desk, onUpdate, onClose, onScaleOut }) {
   const [exit, setExit] = useState(String(c.live ?? c.fill ?? ""));
   const long = c.long;
   const n = c.qty;
+  // Exit-target line on the chart: a % (long: +X% sell / short: buy back keeping X%)
+  // or an actual option price. Editable + remembered per position.
+  const [exitNum, setExitNum] = useState(String(p.exitPct ?? 50));
+  const [exitMode, setExitMode] = useState(p.exitMode === "price" ? "price" : "pct");
+  const exitN = Number(exitNum) || 0;
+  const exitTarget = c.fill > 0 ? (
+    exitMode === "pct"
+      ? (long ? { value: c.fill * (1 + exitN / 100), label: `+${exitN}%`, dir: "up" } : { value: c.fill * (1 - exitN / 100), label: `Buy back ${exitN}%`, dir: "down" })
+      : { value: exitN, label: `Exit @ ${money(exitN)}`, dir: exitN >= c.fill ? "up" : "down" }
+  ) : undefined;
   const openedTxt = Number.isFinite(p.openedAtMs)
     ? `opened ${new Date(p.openedAtMs).toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" })} (held ${Math.max(0, Math.round((Date.now() - p.openedAtMs) / 86400000))} days)`
     : "entry date not set";
@@ -362,9 +372,25 @@ function TradeDetails({ T, r, desk, onUpdate, onClose, onScaleOut }) {
         <div style={{ ...panel, padding: "10px 14px", color: T.success, fontSize: 12.5, fontFamily: T.fontChart }}>✓ Running free — your cost is fully recovered; these {n} contract{n === 1 ? "" : "s"} are house money.</div>
       )}
 
+      {/* Exit-target control — drives the gold line on the chart */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontChart }}>EXIT TARGET</span>
+        <input value={exitNum} onChange={(e) => setExitNum(e.target.value)} onBlur={() => onUpdate(p.id, { exitPct: Number(exitNum) || 0 })}
+          style={{ width: 80, minHeight: 34, padding: "0 10px", border: `1px solid ${T.border}`, borderRadius: 8, background: T.inputBg || T.card, color: T.text, fontFamily: T.fontChart, fontSize: 13 }} />
+        <div style={{ display: "inline-flex", border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
+          {[{ id: "pct", lbl: "%" }, { id: "price", lbl: "$" }].map((m) => (
+            <button key={m.id} onClick={() => { setExitMode(m.id); onUpdate(p.id, { exitMode: m.id }); }}
+              style={{ padding: "7px 12px", border: "none", cursor: "pointer", background: exitMode === m.id ? T.accent : "transparent", color: exitMode === m.id ? "#0A0A0A" : T.textDim, fontFamily: T.fontChart, fontSize: 12, fontWeight: 700 }}>{m.lbl}</button>
+          ))}
+        </div>
+        <span style={{ color: T.textDim, fontSize: 11, fontFamily: T.fontChart }}>
+          {exitMode === "pct" ? (long ? `sell at ${money(c.fill * (1 + exitN / 100))}/sh — +${exitN}%` : `buy back at ${money(c.fill * (1 - exitN / 100))}/sh — keep ${exitN}%`) : `exit price ${money(exitN)}/sh`}
+        </span>
+      </div>
+
       {/* Price chart */}
       <div style={{ ...panel, padding: desk ? 12 : 8 }}>
-        <OptionPositionChart symbol={p.sym} strike={p.strike} breakeven={c.breakeven} currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying} expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)} targetLevels={chartTargets} entryOption={c.fill} currentOption={c.live} iv={(Number(p.iv) || 30) / 100} exitTarget={c.fill > 0 ? (c.long ? { value: c.fill * 1.5, label: "+50% exit", dir: "up" } : { value: c.fill * 0.5, label: "Buy back 50%", dir: "down" }) : undefined} onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })} />
+        <OptionPositionChart symbol={p.sym} strike={p.strike} breakeven={c.breakeven} currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying} expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)} targetLevels={chartTargets} entryOption={c.fill} currentOption={c.live} iv={(Number(p.iv) || 30) / 100} exitTarget={exitTarget} onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })} />
       </div>
 
       {/* Editable live marks */}
