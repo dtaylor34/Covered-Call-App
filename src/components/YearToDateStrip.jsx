@@ -29,11 +29,14 @@ export default function YearToDateStrip() {
 
   if (!positions.length && !closed.length) return null;
 
+  // Shrink the value font as the number gets longer so 6–7 figure totals don't
+  // overflow their column into the next one.
+  const vSize = (v) => { const n = String(v).length; return n >= 15 ? 15 : n >= 13 ? 16 : n >= 11 ? 18 : 20; };
   const cell = (label, value, color, sub) => (
-    <div>
-      <div style={{ color: T.textDim, fontSize: 10, fontFamily: T.fontMono, letterSpacing: 1, textTransform: "uppercase" }}>{label}</div>
-      <div style={{ color: color || T.text, fontSize: 22, fontWeight: 700, fontFamily: T.fontMono, marginTop: 4 }}>{value}</div>
-      {sub && <div style={{ color: T.textDim, fontSize: 11, marginTop: 2 }}>{sub}</div>}
+    <div style={{ minWidth: 0 }}>
+      <div style={{ color: T.textDim, fontSize: 10, fontFamily: T.fontMono, letterSpacing: 1, textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
+      <div style={{ color: color || T.text, fontSize: vSize(value), fontWeight: 700, fontFamily: T.fontMono, marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
+      {sub && <div style={{ color: T.textDim, fontSize: 11, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</div>}
     </div>
   );
 
@@ -43,7 +46,7 @@ export default function YearToDateStrip() {
         <h3 style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 16, margin: 0 }}>{year} Year to date</h3>
         <span style={{ color: T.textDim, fontSize: 11 }}>estimate — not tax advice</span>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 14 }}>
         {cell("Premium realized", usd(y.premiumRealized, true), y.premiumRealized >= 0 ? T.success : T.danger, `${y.closedCount} closed, after buy-backs`)}
         {cell("Stock gains realized", usd(y.stockRealized, true), y.stockRealized >= 0 ? T.success : T.danger, "From shares called away")}
         {cell("Open P&L", usd(y.openPL, true), y.openPL >= 0 ? T.success : T.danger, "If closed now")}
