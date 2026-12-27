@@ -683,22 +683,24 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
   const [dataF, setDataF] = useState(initial?.data ?? "all");  // all (premium+stock) | premium | stock
   const [profitF, setProfitF] = useState(initial?.profit ?? "all");  // all | profit | loss
 
-  // Saved filter+view presets ("views"), persisted to localStorage. Seeded with a
-  // "Working orders" example (Activity = Working, Data = Premium, Levels chart).
+  // Saved FILTER presets ("views"), persisted to localStorage. A view is just a
+  // filter combination — it's independent of the chart type, so the same view
+  // stays applied/selected across Levels / Network / Flow / Lanes. Seeded with a
+  // "Working orders" example (Activity = Working, Data = Premium).
   const [savedViews, setSavedViews] = useState(() => {
     try { const s = JSON.parse(localStorage.getItem("cc:chartViews")); if (Array.isArray(s)) return s; } catch { /* ignore */ }
-    return [{ id: "working-orders", name: "Working orders", acct: "all", activity: "working", type: "all", year: "all", data: "premium", profit: "all", view: "levels" }];
+    return [{ id: "working-orders", name: "Working orders", acct: "all", activity: "working", type: "all", year: "all", data: "premium", profit: "all" }];
   });
   useEffect(() => { try { localStorage.setItem("cc:chartViews", JSON.stringify(savedViews)); } catch { /* ignore */ } }, [savedViews]);
-  const applyView = (v) => { setAcctF(v.acct ?? "all"); setActivityF(v.activity ?? "all"); setTypeF(v.type ?? "all"); setYearF(v.year ?? "all"); setDataF(v.data ?? "all"); setProfitF(v.profit ?? "all"); if (v.view) setView(v.view); };
+  const applyView = (v) => { setAcctF(v.acct ?? "all"); setActivityF(v.activity ?? "all"); setTypeF(v.type ?? "all"); setYearF(v.year ?? "all"); setDataF(v.data ?? "all"); setProfitF(v.profit ?? "all"); };
   const saveView = (name) => {
     const nm = String(name || "").trim();
     if (!nm) return;
-    const v = { id: `v-${Date.now()}`, name: nm, acct: acctF, activity: activityF, type: typeF, year: yearF, data: dataF, profit: profitF, view };
+    const v = { id: `v-${Date.now()}`, name: nm, acct: acctF, activity: activityF, type: typeF, year: yearF, data: dataF, profit: profitF };
     setSavedViews((prev) => [...prev.filter((x) => x.name.toLowerCase() !== nm.toLowerCase()), v]);
   };
   const removeView = (id) => setSavedViews((prev) => prev.filter((x) => x.id !== id));
-  const activeView = savedViews.find((v) => (v.acct ?? "all") === acctF && (v.activity ?? "all") === activityF && (v.type ?? "all") === typeF && (v.year ?? "all") === yearF && (v.data ?? "all") === dataF && (v.profit ?? "all") === profitF && (v.view ?? view) === view);
+  const activeView = savedViews.find((v) => (v.acct ?? "all") === acctF && (v.activity ?? "all") === activityF && (v.type ?? "all") === typeF && (v.year ?? "all") === yearF && (v.data ?? "all") === dataF && (v.profit ?? "all") === profitF);
   const acctLabel = (tag) => { const a = (brokerAccts || []).find((x) => String(x.accountId || "").slice(-4) === tag); return a?.label || `··${tag}`; };
 
   // Filter option lists come from ALL trades (so they don't vanish while filtering).
