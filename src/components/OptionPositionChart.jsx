@@ -7,6 +7,9 @@
 import { useState, useEffect, useMemo } from "react";
 import { useTheme } from "../contexts/ThemeContext";
 import { getPriceHistory } from "../services/priceHistory";
+import { callVal, putVal, impliedVol } from "../lib/coveredCallMath";
+
+const PREM_COLOR = "#a78bfa"; // violet — modeled option value over time (theta)
 
 const VBW = 760, VBH = 240, PL = 54, PT = 16, PB = 204;
 const DAY = 86400000;
@@ -20,7 +23,7 @@ const parseISO = (iso) => { const [y, m, d] = String(iso || "").split("-").map(N
 const fmtDate = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" });
 const fmtDateTime = (t) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export default function OptionPositionChart({ symbol, strike, breakeven, currentUnderlying, entryUnderlying, expiry, openedAtMs, type = "CALL", onSetEntry, targetLevels = [] }) {
+export default function OptionPositionChart({ symbol, strike, breakeven, currentUnderlying, entryUnderlying, expiry, openedAtMs, type = "CALL", onSetEntry, targetLevels = [], entryOption, currentOption, iv }) {
   const { T } = useTheme();
   const [daily, setDaily] = useState([]);
   const [intra, setIntra] = useState([]);
@@ -61,9 +64,30 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) { lo = 0; hi = 1; }
   const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
 
-  const RX = VBW - 12;
+  // Modeled option VALUE over time (theta) — where you could've gotten out. Uses
+  // the underlying history → Black-Scholes, then projects flat-underlying to expiry.
+  const callOpt = String(type).toUpperCase() === "CALL";
+  const dteNow = expMs ? Math.max(0.5, (expMs - nowMs) / DAY) : 0;
+  const vol = impliedVol(Number(currentOption), Number(currentUnderlying), Number(strike), dteNow, Number(iv) || 0.3);
+  const premCurve = useMemo(() => {
+    if ((!sel.full && !showFuture) || !expMs || !(Number(strike) > 0) || !(vol > 0) || !(Number(currentOption) >= 0 || Number(entryOption) >= 0)) return [];
+    const vAt = (S, t) => { const dl = Math.max(0, (expMs - t) / DAY); return Math.max(0, callOpt ? callVal(S, Number(strike), dl, vol) : putVal(S, Number(strike), dl, vol)); };
+    const out = [];
+    for (const p of pts) out.push({ t: p.t, v: vAt(p.c, p.t), future: false });
+    const steps = 24;
+    for (let i = 1; i <= steps; i++) { const t = nowMs + (expMs - nowMs) * (i / steps); out.push({ t, v: vAt(Number(currentUnderlying), t), future: true }); }
+    return out.filter((p) => Number.isFinite(p.v));
+  }, [sel.full, showFuture, pts, expMs, strike, vol, currentUnderlying, callOpt, nowMs, currentOption, entryOption]);
+  const showPrem = (sel.full || showFuture) && premCurve.length > 1;
+  const bestExit = showPrem ? premCurve.filter((p) => !p.future).reduce((a, p) => (!a || p.v > a.v ? p : a), null) : null;
+
+  const RX = showPrem ? 700 : VBW - 12; // leave room for the right (option-value) axis
   const xT = (t) => PL + ((t - tMin) / ((tMax - tMin) || 1)) * (RX - PL);
   const yP = (v) => { const r = PB - ((v - lo) / ((hi - lo) || 1)) * (PB - PT); return Number.isFinite(r) ? r : PB; };
+  const premMax = showPrem ? (Math.max(...premCurve.map((p) => p.v), Number(entryOption) || 0, Number(currentOption) || 0) * 1.12 || 1) : 1;
+  const yP2 = (v) => { const r = PB - (v / (premMax || 1)) * (PB - PT); return Number.isFinite(r) ? r : PB; };
+  const premLine = showPrem ? premCurve.map((p, i) => (i ? "L" : "M") + xT(p.t).toFixed(1) + " " + yP2(p.v).toFixed(1)).join(" ") : "";
+  const premTicks = showPrem ? [0, 1, 2, 3].map((i) => (premMax * i) / 3) : [];
   const line = pts.map((p, i) => (i ? "L" : "M") + xT(p.t).toFixed(1) + " " + yP(p.c).toFixed(1)).join(" ");
   const area = pts.length ? `${line} L ${xT(pts[pts.length - 1].t).toFixed(1)} ${PB} L ${xT(pts[0].t).toFixed(1)} ${PB} Z` : "";
 
@@ -107,6 +131,7 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
           <span style={{ color: T.textDim }}><span style={dot(T.danger)} />Strike {money(strike)}</span>
           {Number(breakeven) > 0 && <span style={{ color: T.textDim }}><span style={dot(amber)} />Breakeven {money(breakeven)}</span>}
           {hasOpened && Number.isFinite(entryAtPrice) && <span style={{ color: T.textDim }}><span style={dot(entryColor)} />Entry {money(entryAtPrice)}</span>}
+          {showPrem && <span style={{ color: T.textDim }}><span style={dot(PREM_COLOR)} />Option value (right)</span>}
         </div>
       </div>
 
@@ -145,6 +170,14 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
 
             {hasOpened && Number.isFinite(entryAtPrice) && (<><circle cx={xT(openedAtMs)} cy={yP(entryAtPrice)} r="4.5" fill={entryColor} stroke={T.surface} strokeWidth="2" /><text x={xT(openedAtMs)} y={yP(entryAtPrice) - 9} textAnchor="middle" fontSize="9" fontFamily={font} fill={entryColor} fontWeight="700">entry {money(entryAtPrice)}</text></>)}
             {Number(currentUnderlying) > 0 && <circle cx={xT(nowMs)} cy={yP(currentUnderlying)} r="4" fill={T.accent} stroke={T.surface} strokeWidth="2" />}
+
+            {/* Option value over time (theta) — violet, right axis. Shows where the
+                option was worth most ("best exit") and how it decays to expiration. */}
+            {showPrem && (<>
+              {premTicks.map((v, i) => (<text key={`pt${i}`} x={RX + 6} y={yP2(v) + 3} textAnchor="start" fontSize="9" fontFamily={font} fill={PREM_COLOR} opacity="0.8">{money(v)}</text>))}
+              <path d={premLine} fill="none" stroke={PREM_COLOR} strokeWidth="1.75" opacity="0.9" />
+              {bestExit && (<><circle cx={xT(bestExit.t)} cy={yP2(bestExit.v)} r="4" fill={PREM_COLOR} stroke={T.surface} strokeWidth="1.5" /><text x={xT(bestExit.t)} y={yP2(bestExit.v) - 8} textAnchor="middle" fontSize="9" fontFamily={font} fill={PREM_COLOR} fontWeight="700">best exit {money(bestExit.v)}</text></>)}
+            </>)}
             {hv && (<g><line x1={xT(hv.t)} y1={PT} x2={xT(hv.t)} y2={PB} stroke={T.textDim} strokeWidth="1" strokeDasharray="3 3" /><circle cx={xT(hv.t)} cy={yP(hv.c)} r="3.5" fill={T.accent} stroke={T.surface} strokeWidth="2" /></g>)}
           </svg>
         )}
@@ -161,6 +194,7 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
       <div style={{ display: "flex", gap: 5, marginTop: 8, flexWrap: "wrap" }}>
         {RANGES.map((r) => <button key={r.k} onClick={() => setRange(r.k)} style={pill(range === r.k)}>{r.k}</button>)}
       </div>
+      {showPrem && <div style={{ marginTop: 6, color: PREM_COLOR, fontSize: 11, fontFamily: font }}>violet = option value over time (theta); underlying held flat after today — the peak marks where you could have exited.</div>}
     </div>
   );
 }

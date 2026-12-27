@@ -364,7 +364,7 @@ function TradeDetails({ T, r, desk, onUpdate, onClose, onScaleOut }) {
 
       {/* Price chart */}
       <div style={{ ...panel, padding: desk ? 12 : 8 }}>
-        <OptionPositionChart symbol={p.sym} strike={p.strike} breakeven={c.breakeven} currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying} expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)} targetLevels={chartTargets} onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })} />
+        <OptionPositionChart symbol={p.sym} strike={p.strike} breakeven={c.breakeven} currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying} expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)} targetLevels={chartTargets} entryOption={c.fill} currentOption={c.live} iv={(Number(p.iv) || 30) / 100} onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })} />
       </div>
 
       {/* Editable live marks */}

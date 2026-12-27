@@ -769,6 +769,7 @@ function OptionDetail({ T, p, c, m, dte, wo, positions, onUpdate, onClose, onSca
         symbol={p.sym} strike={p.strike} breakeven={c.breakeven}
         currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying}
         expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)}
+        entryOption={c.fill} currentOption={c.live} iv={(Number(p.iv) || 30) / 100}
         onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })}
         targetLevels={chartTargets}
       />
