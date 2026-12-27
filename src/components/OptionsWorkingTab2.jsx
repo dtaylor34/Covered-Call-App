@@ -153,8 +153,8 @@ function TradePulse({ T, rows, desk, isMobile }) {
       <dl style={{ margin: 0, display: "grid", gridTemplateColumns: desk ? "repeat(4,1fr)" : "repeat(2,1fr)", gap: 7 }}>
         {totals.map(([title, value, color]) => (
           <div key={title} style={tile}>
-            <dt style={{ color: T.textMuted, fontSize: 11, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontChart }}>{title}</dt>
-            <dd style={{ margin: 0, color, fontSize: desk ? 25 : 22, fontWeight: 800, fontFamily: T.fontChart }}>{value}</dd>
+            <dt style={{ color: T.textMuted, fontSize: 11, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontChart, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</dt>
+            <dd style={{ margin: 0, color, fontSize: desk ? 20 : 18, fontWeight: 800, fontFamily: T.fontChart, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</dd>
           </div>
         ))}
       </dl>
