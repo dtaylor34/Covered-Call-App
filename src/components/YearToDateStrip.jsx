@@ -17,7 +17,7 @@ const usd = (n, signed) => {
 };
 
 export default function YearToDateStrip() {
-  const { T } = useTheme();
+  const { T, isDesktop } = useTheme();
   const { positions, closed } = usePositions();
   const [rates] = usePersistedState("cc:taxRates", { fed: "24", state: "9.3", niit: false });
   const year = new Date().getFullYear();
@@ -34,7 +34,7 @@ export default function YearToDateStrip() {
   const cell = (label, value, color, sub) => (
     <div style={{ minWidth: 0 }}>
       <div style={{ color: T.textDim, fontSize: 10, fontFamily: T.fontMono, letterSpacing: 1, textTransform: "uppercase", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
-      <div style={{ color: color || T.text, fontSize: 18, fontWeight: 700, fontFamily: T.fontMono, marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
+      <div style={{ color: color || T.text, fontSize: 17, fontWeight: 700, fontFamily: T.fontMono, marginTop: 4, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
       {sub && <div style={{ color: T.textDim, fontSize: 11, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</div>}
     </div>
   );
@@ -45,7 +45,7 @@ export default function YearToDateStrip() {
         <h3 style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 16, margin: 0 }}>{year} Year to date</h3>
         <span style={{ color: T.textDim, fontSize: 11 }}>estimate — not tax advice</span>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))", gap: 14 }}>
+      <div style={{ display: "grid", gridTemplateColumns: isDesktop ? "repeat(6, minmax(0, 1fr))" : "repeat(auto-fit, minmax(140px, 1fr))", gap: 14 }}>
         {cell("Premium realized", usd(y.premiumRealized, true), y.premiumRealized >= 0 ? T.success : T.danger, `${y.closedCount} closed, after buy-backs`)}
         {cell("Stock gains realized", usd(y.stockRealized, true), y.stockRealized >= 0 ? T.success : T.danger, "From shares called away")}
         {cell("Open P&L", usd(y.openPL, true), y.openPL >= 0 ? T.success : T.danger, "If closed now")}
