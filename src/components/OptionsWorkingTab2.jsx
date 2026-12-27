@@ -245,6 +245,7 @@ function useMeasure() {
 // ── Collapsed row ──────────────────────────────────────────────────────────────
 function PositionRow({ T, r, desk, isMobile, open, toggle, onUpdate, onClose, onScaleOut }) {
   const { p, c, mny, dte, type } = r;
+  const under = Number(p.liveUnderlying) || Number(p.fillUnderlying) || 0; // underlying (stock) price
   const plCol = c.pl >= 0 ? T.success : T.danger;
   const plPct = c.plPct;
   const PnlBar = (
@@ -276,6 +277,7 @@ function PositionRow({ T, r, desk, isMobile, open, toggle, onUpdate, onClose, on
           <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <span style={{ width: 9, height: 9, borderRadius: "50%", background: mny.itm ? T.accent : T.border, flexShrink: 0 }} />
             <span style={{ color: T.text, fontFamily: T.fontDisplay, fontSize: 17, fontWeight: 700 }}>{p.sym}</span>
+            {under > 0 && <span style={{ color: T.textDim, fontSize: 13, fontFamily: T.fontChart }} title={`${p.sym} underlying price now`}>· {money(under)}</span>}
             <span style={{ color: T.textDim, fontSize: 13, fontFamily: T.fontChart }}>{optType(p)}</span>
           </div>
           <div style={{ color: T.textDim, fontSize: 12 }}>{c.qty}× · {money(p.strike)} · <span style={{ color: c.long ? T.success : T.danger, fontWeight: 700 }}>{c.long ? "LONG" : "SHORT"}</span></div>
