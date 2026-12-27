@@ -630,7 +630,7 @@ function Empty({ T }) {
 // ════════════════════════════════════════════════════════════════════════════
 // Shell — quick-switch sub-nav + "View all"
 // ════════════════════════════════════════════════════════════════════════════
-const VIEWS = [{ id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "levels", label: "Levels" }, { id: "all", label: "View all" }];
+const VIEWS = [{ id: "levels", label: "Levels" }, { id: "network", label: "Network" }, { id: "flow", label: "Flow" }, { id: "lanes", label: "Lanes" }, { id: "all", label: "View all" }];
 
 export default function ChartsView({ onViewSource }) {
   const { T, isMobile } = useTheme();
@@ -674,7 +674,7 @@ export default function ChartsView({ onViewSource }) {
 // Presentational board (filters + view switching + charts) — data-free so it can
 // be rendered/verified with any trade array.
 export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = {}, initial, onViewSource }) {
-  const [view, setView] = useState(initial?.view ?? "network");
+  const [view, setView] = useState(initial?.view ?? "levels");  // Levels is the default landing chart
   const [acctF, setAcctF] = useState(initial?.acct ?? "all");  // all | <acct tag>
   const [activityF, setActivityF] = useState(initial?.activity ?? "all");  // all | working | closed
   const [typeF, setTypeF] = useState(initial?.type ?? "all");  // all | <trade type, e.g. "Covered Call" | "Iron Condor">
@@ -682,6 +682,23 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
   const [yearF, setYearF] = useState(initial?.year ?? "all");  // all | <year>
   const [dataF, setDataF] = useState(initial?.data ?? "all");  // all (premium+stock) | premium | stock
   const [profitF, setProfitF] = useState(initial?.profit ?? "all");  // all | profit | loss
+
+  // Saved filter+view presets ("views"), persisted to localStorage. Seeded with a
+  // "Working orders" example (Activity = Working, Data = Premium, Levels chart).
+  const [savedViews, setSavedViews] = useState(() => {
+    try { const s = JSON.parse(localStorage.getItem("cc:chartViews")); if (Array.isArray(s)) return s; } catch { /* ignore */ }
+    return [{ id: "working-orders", name: "Working orders", acct: "all", activity: "working", type: "all", year: "all", data: "premium", profit: "all", view: "levels" }];
+  });
+  useEffect(() => { try { localStorage.setItem("cc:chartViews", JSON.stringify(savedViews)); } catch { /* ignore */ } }, [savedViews]);
+  const applyView = (v) => { setAcctF(v.acct ?? "all"); setActivityF(v.activity ?? "all"); setTypeF(v.type ?? "all"); setYearF(v.year ?? "all"); setDataF(v.data ?? "all"); setProfitF(v.profit ?? "all"); if (v.view) setView(v.view); };
+  const saveView = (name) => {
+    const nm = String(name || "").trim();
+    if (!nm) return;
+    const v = { id: `v-${Date.now()}`, name: nm, acct: acctF, activity: activityF, type: typeF, year: yearF, data: dataF, profit: profitF, view };
+    setSavedViews((prev) => [...prev.filter((x) => x.name.toLowerCase() !== nm.toLowerCase()), v]);
+  };
+  const removeView = (id) => setSavedViews((prev) => prev.filter((x) => x.id !== id));
+  const activeView = savedViews.find((v) => (v.acct ?? "all") === acctF && (v.activity ?? "all") === activityF && (v.type ?? "all") === typeF && (v.year ?? "all") === yearF && (v.data ?? "all") === dataF && (v.profit ?? "all") === profitF && (v.view ?? view) === view);
   const acctLabel = (tag) => { const a = (brokerAccts || []).find((x) => String(x.accountId || "").slice(-4) === tag); return a?.label || `··${tag}`; };
 
   // Filter option lists come from ALL trades (so they don't vanish while filtering).
@@ -748,6 +765,8 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
       {/* Filters: Type (All / Working / Closed / per-account) + Year — dropdowns */}
       {!loading && trades.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", padding: "10px 12px", background: T.surface, border: `1px solid ${T.border}`, borderRadius: 12 }}>
+          <ViewsMenu T={T} views={savedViews} activeName={activeView?.name} onApply={applyView} onSave={saveView} onRemove={removeView} />
+          <div style={{ width: 1, alignSelf: "stretch", background: T.border, margin: "0 2px" }} />
           <Dropdown T={T} label="ACCOUNT" value={acctF} options={acctOpts} onChange={setAcctF} />
           <Dropdown T={T} label="ACTIVITY" value={activityF} options={activityOpts} onChange={setActivityF} />
           <Dropdown T={T} label="TYPE" value={typeF} options={typeOpts} onChange={setTypeF} />
@@ -790,6 +809,46 @@ function Stat({ T, label, value, color }) {
     <div style={{ display: "grid", gap: 2 }}>
       <span style={{ color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontMono }}>{label}</span>
       <span style={{ color: color || T.text, fontSize: 18, fontWeight: 800, fontFamily: T.fontMono }}>{value}</span>
+    </div>
+  );
+}
+
+// Saved views menu — apply / add / remove named filter+chart presets.
+function ViewsMenu({ T, views, activeName, onApply, onSave, onRemove }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const commit = () => { if (name.trim()) { onSave(name); setName(""); setOpen(false); } };
+  return (
+    <div style={{ position: "relative" }}>
+      <button onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open}
+        style={{ display: "inline-flex", alignItems: "center", gap: 10, justifyContent: "space-between", minWidth: 150, padding: "8px 12px", borderRadius: 8, border: `1px solid ${open || activeName ? T.accent : T.border}`, background: activeName ? T.accentDim : T.card, cursor: "pointer", fontFamily: T.fontMono }}>
+        <span style={{ display: "inline-flex", alignItems: "baseline", gap: 7, minWidth: 0 }}>
+          <span style={{ color: T.textMuted, fontSize: 10, fontWeight: 700, letterSpacing: 1 }}>VIEW</span>
+          <span style={{ color: activeName ? T.accent : T.text, fontSize: 12.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeName || "Custom"}</span>
+        </span>
+        <span style={{ color: T.textDim, fontSize: 10, transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}>▾</span>
+      </button>
+      {open && (
+        <>
+          <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
+          <div role="listbox" style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 41, minWidth: 240, maxHeight: 340, overflowY: "auto", background: T.surface, border: `1px solid ${T.borderActive}`, borderRadius: 10, padding: 6, boxShadow: "0 16px 44px rgba(0,0,0,0.6)" }}>
+            <div style={{ color: T.textMuted, fontSize: 9.5, fontWeight: 700, letterSpacing: 1, fontFamily: T.fontMono, padding: "2px 6px 6px" }}>SAVED VIEWS</div>
+            {views.length === 0 && <div style={{ color: T.textDim, fontSize: 12, fontFamily: T.fontMono, padding: "4px 6px 8px" }}>None yet — save the current filters below.</div>}
+            {views.map((v) => (
+              <div key={v.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button onClick={() => { onApply(v); setOpen(false); }} style={{ flex: 1, textAlign: "left", background: activeName === v.name ? T.accentDim : "transparent", color: activeName === v.name ? T.accent : T.text, border: "none", borderRadius: 7, padding: "8px 10px", fontFamily: T.fontMono, fontSize: 12, fontWeight: activeName === v.name ? 700 : 500, cursor: "pointer" }}>{v.name}</button>
+                <button onClick={() => onRemove(v.id)} aria-label={`Remove ${v.name}`} title="Remove view" style={{ border: "none", background: "transparent", color: T.textDim, cursor: "pointer", fontSize: 12, padding: "6px 8px" }}>✕</button>
+              </div>
+            ))}
+            <div style={{ height: 1, background: T.border, margin: "6px 2px" }} />
+            <div style={{ display: "flex", gap: 6, padding: "2px 2px 2px" }}>
+              <input value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} placeholder="Save current as…"
+                style={{ flex: 1, minWidth: 0, boxSizing: "border-box", minHeight: 32, padding: "0 10px", border: `1px solid ${T.border}`, borderRadius: 7, background: T.inputBg || T.card, color: T.text, fontFamily: T.fontMono, fontSize: 12 }} />
+              <button onClick={commit} disabled={!name.trim()} style={{ border: `1px solid ${T.accent}`, background: name.trim() ? T.accent : "transparent", color: name.trim() ? "#0A0A0A" : T.textDim, borderRadius: 7, padding: "0 12px", fontFamily: T.fontMono, fontSize: 12, fontWeight: 700, cursor: name.trim() ? "pointer" : "default" }}>＋ Save</button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
