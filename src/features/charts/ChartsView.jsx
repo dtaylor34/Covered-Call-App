@@ -793,10 +793,10 @@ export function ChartsBoard({ T, isMobile, trades, loading, brokerAccts, hist = 
         </div>
       ) : view === "all" ? (
         <div style={{ display: "grid", gap: 16 }}>
+          <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} onViewSource={onViewSource} />
           <NetworkChart T={T} trades={shown} stats={stats} />
           <FlowChart T={T} trades={shown} />
           <LanesChart T={T} trades={shown} />
-          <LevelsChart T={T} trades={shown} hist={hist} metric={dataF} onViewSource={onViewSource} />
         </div>
       ) : view === "network" ? <NetworkChart T={T} trades={shown} stats={stats} />
         : view === "flow" ? <FlowChart T={T} trades={shown} />
