@@ -663,6 +663,7 @@ function Detail({ T, p, c, fill, entryMs, acctLabel, onUpdateLive, onClose }) {
         currentCall={p.liveCall}
         iv={(p.iv || 25) / 100}
         daysToExpiry={p.daysToExpiry}
+        exitTarget={p.fillCall > 0 ? { value: p.fillCall * 0.5, label: "Buy back 50%", dir: "down" } : undefined}
         onSetEntry={(ms) => onUpdateLive(p.id, { openedAtMs: ms })}
       />
 

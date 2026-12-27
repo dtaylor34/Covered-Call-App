@@ -450,6 +450,7 @@ function TradeDetails({ T, r, desk, isMobile, lots, onUpdateLive, onClose }) {
           openedAtMs={p.openedAtMs} gtc={p.gtc ?? 0.1} keeps={fill.gtcKeep}
           contracts={p.contracts || 1} entryCall={p.fillCall} currentCall={p.liveCall}
           iv={(p.iv || 25) / 100} daysToExpiry={dte}
+          exitTarget={p.fillCall > 0 ? { value: p.fillCall * 0.5, label: "Buy back 50%", dir: "down" } : undefined}
           onSetEntry={(ms) => onUpdateLive(p.id, { openedAtMs: ms })}
         />
       </div>

@@ -41,7 +41,7 @@ function solveStockForCall(target, K, days, iv) {
   return (lo + hi) / 2;
 }
 
-export default function WorkingPositionChart({ symbol, strike, breakeven, currentPrice, entryStock, expiry, openedAtMs, gtc, keeps, contracts, entryCall, currentCall, iv, daysToExpiry, onSetEntry }) {
+export default function WorkingPositionChart({ symbol, strike, breakeven, currentPrice, entryStock, expiry, openedAtMs, gtc, keeps, contracts, entryCall, currentCall, iv, daysToExpiry, onSetEntry, exitTarget }) {
   const { T } = useTheme();
   const [daily, setDaily] = useState([]);
   const [intra, setIntra] = useState([]);
@@ -122,6 +122,9 @@ export default function WorkingPositionChart({ symbol, strike, breakeven, curren
   // First point on the buy-back-cost arch where it decays to your GTC limit — the
   // modeled fill (holding the stock flat at today's price, current IV).
   const gtcCross = (showPrem && Number(gtc) > 0) ? (premCurve.find((p) => p.v <= Number(gtc)) || null) : null;
+  // 50% exit line (buy back at half the premium → keep 50%) + where the buy-back
+  // cost curve crosses it (the "when").
+  const exitCross = (showPrem && exitTarget && exitTarget.value > 0) ? (premCurve.find((p) => exitTarget.dir === "up" ? p.v >= exitTarget.value : p.v <= exitTarget.value) || null) : null;
 
   const line = pts.map((p, i) => (i ? "L" : "M") + xT(p.t).toFixed(1) + " " + yP(p.c).toFixed(1)).join(" ");
   const area = pts.length ? `${line} L ${xT(pts[pts.length - 1].t).toFixed(1)} ${PB} L ${xT(pts[0].t).toFixed(1)} ${PB} Z` : "";
@@ -274,6 +277,14 @@ export default function WorkingPositionChart({ symbol, strike, breakeven, curren
                   <>
                     <circle cx={xT(gtcCross.t)} cy={yP2(Number(gtc))} r="4.5" fill={PREM_COLOR} stroke={T.surface} strokeWidth="2" />
                     <text x={xT(gtcCross.t)} y={yP2(Number(gtc)) - 8} textAnchor="middle" fontSize="9" fontFamily={font} fill={PREM_COLOR} fontWeight="700">est. fill {fmtDate(gtcCross.t)}</text>
+                  </>
+                )}
+                {/* 50% exit: buy back at half the premium (gold) + when the curve reaches it */}
+                {exitTarget && exitTarget.value > 0 && exitTarget.value <= premMax && (
+                  <>
+                    <line x1={PL} y1={yP2(exitTarget.value)} x2={RX} y2={yP2(exitTarget.value)} stroke="#eab308" strokeWidth="1.25" strokeDasharray="5 3" opacity="0.9" />
+                    <text x={PL + 4} y={yP2(exitTarget.value) - 4} textAnchor="start" fontSize="9.5" fontFamily={font} fill="#eab308" fontWeight="700">{exitTarget.label} ≈ {money(exitTarget.value)}</text>
+                    {exitCross && (<><circle cx={xT(exitCross.t)} cy={yP2(exitTarget.value)} r="4" fill="#eab308" stroke={T.surface} strokeWidth="1.5" /><text x={xT(exitCross.t)} y={yP2(exitTarget.value) + 14} textAnchor="middle" fontSize="9" fontFamily={font} fill="#eab308" fontWeight="700">{fmtDate(exitCross.t)}</text></>)}
                   </>
                 )}
               </>

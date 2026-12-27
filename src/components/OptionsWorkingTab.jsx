@@ -770,6 +770,7 @@ function OptionDetail({ T, p, c, m, dte, wo, positions, onUpdate, onClose, onSca
         currentUnderlying={p.liveUnderlying} entryUnderlying={p.fillUnderlying}
         expiry={p.expiry} openedAtMs={p.openedAtMs} type={optType(p)}
         entryOption={c.fill} currentOption={c.live} iv={(Number(p.iv) || 30) / 100}
+        exitTarget={c.fill > 0 ? (c.long ? { value: c.fill * 1.5, label: "+50% exit", dir: "up" } : { value: c.fill * 0.5, label: "Buy back 50%", dir: "down" }) : undefined}
         onSetEntry={(ms) => onUpdate(p.id, { openedAtMs: ms })}
         targetLevels={chartTargets}
       />

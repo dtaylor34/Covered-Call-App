@@ -23,7 +23,7 @@ const parseISO = (iso) => { const [y, m, d] = String(iso || "").split("-").map(N
 const fmtDate = (t) => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "2-digit" });
 const fmtDateTime = (t) => new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export default function OptionPositionChart({ symbol, strike, breakeven, currentUnderlying, entryUnderlying, expiry, openedAtMs, type = "CALL", onSetEntry, targetLevels = [], entryOption, currentOption, iv }) {
+export default function OptionPositionChart({ symbol, strike, breakeven, currentUnderlying, entryUnderlying, expiry, openedAtMs, type = "CALL", onSetEntry, targetLevels = [], entryOption, currentOption, iv, exitTarget }) {
   const { T } = useTheme();
   const [daily, setDaily] = useState([]);
   const [intra, setIntra] = useState([]);
@@ -80,6 +80,8 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
   }, [sel.full, showFuture, pts, expMs, strike, vol, currentUnderlying, callOpt, nowMs, currentOption, entryOption]);
   const showPrem = (sel.full || showFuture) && premCurve.length > 1;
   const bestExit = showPrem ? premCurve.filter((p) => !p.future).reduce((a, p) => (!a || p.v > a.v ? p : a), null) : null;
+  // 50% exit line + where the value curve crosses it (the "when").
+  const exitCross = (showPrem && exitTarget && exitTarget.value > 0) ? premCurve.find((p) => exitTarget.dir === "up" ? p.v >= exitTarget.value : p.v <= exitTarget.value) : null;
 
   const RX = showPrem ? 700 : VBW - 12; // leave room for the right (option-value) axis
   const xT = (t) => PL + ((t - tMin) / ((tMax - tMin) || 1)) * (RX - PL);
@@ -177,6 +179,11 @@ export default function OptionPositionChart({ symbol, strike, breakeven, current
               {premTicks.map((v, i) => (<text key={`pt${i}`} x={RX + 6} y={yP2(v) + 3} textAnchor="start" fontSize="9" fontFamily={font} fill={PREM_COLOR} opacity="0.8">{money(v)}</text>))}
               <path d={premLine} fill="none" stroke={PREM_COLOR} strokeWidth="1.75" opacity="0.9" />
               {bestExit && (<><circle cx={xT(bestExit.t)} cy={yP2(bestExit.v)} r="4" fill={PREM_COLOR} stroke={T.surface} strokeWidth="1.5" /><text x={xT(bestExit.t)} y={yP2(bestExit.v) - 8} textAnchor="middle" fontSize="9" fontFamily={font} fill={PREM_COLOR} fontWeight="700">best exit {money(bestExit.v)}</text></>)}
+              {exitTarget && exitTarget.value > 0 && exitTarget.value <= premMax && (<>
+                <line x1={PL} y1={yP2(exitTarget.value)} x2={RX} y2={yP2(exitTarget.value)} stroke="#eab308" strokeWidth="1.25" strokeDasharray="5 3" opacity="0.9" />
+                <text x={PL + 4} y={yP2(exitTarget.value) - 4} textAnchor="start" fontSize="9.5" fontFamily={font} fill="#eab308" fontWeight="700">{exitTarget.label} ≈ {money(exitTarget.value)}</text>
+                {exitCross && (<><circle cx={xT(exitCross.t)} cy={yP2(exitTarget.value)} r="4" fill="#eab308" stroke={T.surface} strokeWidth="1.5" /><text x={xT(exitCross.t)} y={yP2(exitTarget.value) + 14} textAnchor="middle" fontSize="9" fontFamily={font} fill="#eab308" fontWeight="700">{fmtDate(exitCross.t)}</text></>)}
+              </>)}
             </>)}
             {hv && (<g><line x1={xT(hv.t)} y1={PT} x2={xT(hv.t)} y2={PB} stroke={T.textDim} strokeWidth="1" strokeDasharray="3 3" /><circle cx={xT(hv.t)} cy={yP(hv.c)} r="3.5" fill={T.accent} stroke={T.surface} strokeWidth="2" /></g>)}
           </svg>
