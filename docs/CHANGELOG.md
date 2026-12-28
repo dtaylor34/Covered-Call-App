@@ -1,3 +1,16 @@
+## [2.7.0] — 2026-12-28
+
+### Added
+- **Working 2 — redesigned Working tabs** for both Covered Calls and Options. A "Trade pulse" summary (net / gross gains / gross losses / totals) with a P&L-by-trade scale and a % profitable donut, expandable position rows (live underlying price by the ticker, strategy badge, P&L-at-a-glance bar), and a rich trade detail — a plain-English "how you got into this position" line, what's-driving-P&L, exit outcomes/actions, and the price chart. Options rows carry strategy types (Buy/Sell Put/Call, Iron Condor, verticals, …) and the free-roll plan.
+- **Charts** — a new top-level product (next to Smart Money) visualizing every trading position (covered calls + options, working + closed): **Levels** (entry / lifetime high / last-5-day / current, with an ITM buy-back marker, click-to-focus callouts, and a "View source" link into the working trade), **Network** cluster, **Flow** timeline, **Lanes**, and a "View all" page. Six filters (Account / Activity / Type / Year / Data / Profit) plus **saved views** (persisted; seeded with "Working orders").
+- **Chart exit tools.** Covered-call and option charts now show the **option value / buy-back cost over time (theta)** as a violet line with a "best exit" peak, plus an **editable Exit Target** (a % of premium or an actual price) that draws a gold line and marks when/where you'd reach it.
+
+### Changed
+- **Schwab alignment.** Options priced at the **mark / bid-ask midpoint** (never a stale last trade); quote "as-of" time + stale badge; intrinsic-value floor; If-Closed-Now capped at Max Profit when ITM; likely-called ~100% ITM at expiry; buy-back breakeven; "Assignment pending" / "expired worthless" post-expiry states.
+- **Readability.** Brighter dark-mode green/red (300 shades); Year-to-date totals shrunk to one line; Working 2 trade-pulse totals sized to avoid overlap.
+
+---
+
 ## [2.6.9] — 2026-11-09
 
 ### Changed
